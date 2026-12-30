@@ -418,3 +418,211 @@ export const evidenceDisposalRequests = pgTable(
   },
   (table) => [index("disposal_evidence_idx").on(table.evidenceId)]
 );
+
+// --- Phase 3: Playbook Engine, Timeline, Decisions, Tasks, Chat, Registers ---
+
+export const playbooks = pgTable(
+  "playbooks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    slug: text("slug").notNull(),
+    version: integer("version").notNull().default(1),
+    title: text("title").notNull(),
+    incidentType: text("incident_type").notNull(),
+    description: text("description").notNull(),
+    stepsJson: jsonb("steps_json")
+      .$type<
+        Array<{
+          id: string;
+          title: string;
+          canonicalPhase: string;
+          volatilityOrder?: number;
+          destructiveWarning?: string;
+          plainHelp: string;
+          whyItMatters: string;
+          fields: Array<{
+            key: string;
+            label: string;
+            type: "text" | "textarea" | "select" | "checkbox";
+            required: boolean;
+            options?: string[];
+          }>;
+          branches?: Array<{ whenField: string; equals: string; nextStepId: string }>;
+        }>
+      >()
+      .notNull(),
+    isPublished: boolean("is_published").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("playbooks_slug_version_idx").on(table.slug, table.version)]
+);
+
+export const playbookRuns = pgTable(
+  "playbook_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    playbookId: uuid("playbook_id")
+      .notNull()
+      .references(() => playbooks.id),
+    playbookVersion: integer("playbook_version").notNull(),
+    currentStepId: text("current_step_id").notNull(),
+    startedBy: uuid("started_by")
+      .notNull()
+      .references(() => users.id),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("playbook_runs_incident_idx").on(table.incidentId)]
+);
+
+export const playbookStepResponses = pgTable(
+  "playbook_step_responses",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => playbookRuns.id, { onDelete: "cascade" }),
+    stepId: text("step_id").notNull(),
+    status: text("status").notNull().default("pending"), // pending | completed | skipped
+    skipReason: text("skip_reason"),
+    dataJson: jsonb("data_json").$type<Record<string, unknown>>().notNull().default({}),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    version: integer("version").notNull().default(1),
+    clientUpdatedAt: timestamp("client_updated_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("playbook_step_run_unique_idx").on(table.runId, table.stepId)]
+);
+
+export const timelineEntries = pgTable(
+  "timeline_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    source: text("source").notNull().default("manual"), // system | manual
+    category: text("category").notNull().default("observation"),
+    summary: text("summary").notNull(),
+    details: text("details").notNull().default(""),
+    eventTime: timestamp("event_time", { withTimezone: true }).notNull(),
+    entryTime: timestamp("entry_time", { withTimezone: true }).defaultNow().notNull(),
+    actorId: uuid("actor_id").references(() => users.id),
+    version: integer("version").notNull().default(1),
+  },
+  (table) => [index("timeline_incident_idx").on(table.incidentId)]
+);
+
+export const decisions = pgTable(
+  "decisions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    decision: text("decision").notNull(),
+    rationale: text("rationale").notNull(),
+    knownAtTheTime: text("known_at_the_time").notNull(),
+    approvedBy: uuid("approved_by")
+      .notNull()
+      .references(() => users.id),
+    decidedAt: timestamp("decided_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("decisions_incident_idx").on(table.incidentId)]
+);
+
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    assigneeId: uuid("assignee_id").references(() => users.id),
+    status: text("status").notNull().default("open"), // open | in_progress | done | blocked
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("tasks_incident_idx").on(table.incidentId)]
+);
+
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => users.id),
+    body: text("body").notNull(),
+    mentionsJson: jsonb("mentions_json").$type<string[]>().notNull().default([]),
+    isHandover: boolean("is_handover").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("chat_incident_idx").on(table.incidentId)]
+);
+
+export const iocs = pgTable(
+  "iocs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    type: text("type").notNull(), // ipv4 | domain | url | sha256 | email | account
+    value: text("value").notNull(),
+    defangedValue: text("defanged_value").notNull(),
+    tlpLevel: tlpLevelEnum("tlp_level").notNull().default("TLP:AMBER"),
+    confidence: integer("confidence").notNull().default(75),
+    notes: text("notes").notNull().default(""),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("iocs_incident_idx").on(table.incidentId)]
+);
+
+export const affectedAssets = pgTable(
+  "affected_assets",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    assetName: text("asset_name").notNull(),
+    assetType: text("asset_type").notNull(), // host | account | cloud_tenant | application | device
+    containmentStatus: text("containment_status").notNull().default("identified"), // identified | isolating | contained | eradicated | recovered
+    owner: text("owner").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    version: integer("version").notNull().default(1),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("assets_incident_idx").on(table.incidentId)]
+);
+
+export const contacts = pgTable("contacts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: text("name").notNull(),
+  roleTitle: text("role_title").notNull(),
+  organisation: text("organisation").notNull().default("Internal"),
+  email: text("email").notNull(),
+  phone: text("phone").notNull().default(""),
+  onCallWindow: text("on_call_window").notNull().default(""),
+  isPrimaryOnCall: boolean("is_primary_on_call").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});

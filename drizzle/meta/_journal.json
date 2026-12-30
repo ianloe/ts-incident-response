@@ -15,6 +15,13 @@
       "when": 1798635432603,
       "tag": "0001_calm_human_torch",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798635798778,
+      "tag": "0002_lumpy_tinkerer",
+      "breakpoints": true
     }
   ]
 }

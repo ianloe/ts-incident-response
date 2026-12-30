@@ -1,8 +1,9 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { hash } from "@node-rs/argon2";
-import { frameworks, users } from "./schema";
-import { eq } from "drizzle-orm";
+import { contacts, frameworks, playbooks, users } from "./schema";
+import { and, eq } from "drizzle-orm";
+import { STARTER_PLAYBOOKS } from "../lib/starter-playbooks";
 
 async function seed() {
   const adminUrl = process.env.DATABASE_ADMIN_URL ?? process.env.DATABASE_URL;
@@ -104,6 +105,63 @@ async function seed() {
       isActive: true,
     });
     console.log(`Seeded initial administrator: ${initialEmail}`);
+  }
+
+  // Seed all 12 starter playbooks (version 1)
+  for (const pb of STARTER_PLAYBOOKS) {
+    const existing = await db
+      .select({ id: playbooks.id })
+      .from(playbooks)
+      .where(and(eq(playbooks.slug, pb.slug), eq(playbooks.version, 1)))
+      .limit(1);
+    if (existing.length === 0) {
+      await db.insert(playbooks).values({
+        slug: pb.slug,
+        version: 1,
+        title: pb.title,
+        incidentType: pb.incidentType,
+        description: pb.description,
+        stepsJson: pb.stepsJson,
+        isPublished: true,
+      });
+    }
+  }
+
+  // Seed default custom framework option
+  const customFw = await db
+    .select({ id: frameworks.id })
+    .from(frameworks)
+    .where(eq(frameworks.code, "custom"))
+    .limit(1);
+  if (customFw.length === 0) {
+    await db.insert(frameworks).values({
+      code: "custom",
+      name: "Custom Organisation Framework",
+      description: "Organisation-defined response phases mapped to the canonical IR taxonomy.",
+      isDefault: false,
+      phasesJson: [
+        { key: "prepare", label: "Prepare", canonicalPhase: "preparation", order: 1 },
+        { key: "detect", label: "Detect", canonicalPhase: "detection", order: 2 },
+        { key: "contain", label: "Contain", canonicalPhase: "containment", order: 3 },
+        { key: "eradicate", label: "Eradicate", canonicalPhase: "eradication", order: 4 },
+        { key: "recover", label: "Recover", canonicalPhase: "recovery", order: 5 },
+        { key: "review", label: "Review", canonicalPhase: "lessons", order: 6 },
+      ],
+    });
+  }
+
+  // Seed initial on-call contact entry if empty
+  const anyContact = await db.select({ id: contacts.id }).from(contacts).limit(1);
+  if (anyContact.length === 0) {
+    await db.insert(contacts).values({
+      name: "CSIRT Duty Lead",
+      roleTitle: "Incident Commander (On-Call)",
+      organisation: "Tactics Solutions",
+      email: "csirt@ir-command.local",
+      phone: "+65 6000 0000",
+      onCallWindow: "24/7 Primary",
+      isPrimaryOnCall: true,
+    });
   }
 
   await pool.end();

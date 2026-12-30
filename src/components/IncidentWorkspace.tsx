@@ -16,6 +16,7 @@ import {
 import { SeverityBadge } from "./SeverityBadge";
 import { TlpBadge } from "./TlpBadge";
 import { EvidencePanel } from "./EvidencePanel";
+import { IncidentCollaborationPanel } from "./IncidentCollaborationPanel";
 
 interface UserProfile {
   id: string;
@@ -575,6 +576,16 @@ export function IncidentWorkspace({
                       inc.myRole === "incident_commander" ||
                       inc.myRole === "evidence_custodian" ||
                       inc.myRole === "legal_privacy"
+                    }
+                  />
+
+                  <IncidentCollaborationPanel
+                    incidentId={inc.id}
+                    canEdit={
+                      inc.myRole === "administrator" ||
+                      inc.myRole === "incident_commander" ||
+                      inc.myRole === "responder" ||
+                      inc.myRole === "scribe"
                     }
                   />
                 </article>
