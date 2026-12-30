@@ -82,17 +82,22 @@ describe.skipIf(!hasDb)("Phase 1 PostgreSQL Integration: Audit Chain & Restricte
       })
       .returning();
 
-    await db.insert(incidentMemberships).values({
-      incidentId: restrictedInc!.id,
-      userId: admin!.id,
-      role: "incident_commander",
-      grantedBy: admin!.id,
-    });
+    try {
+      await db.insert(incidentMemberships).values({
+        incidentId: restrictedInc!.id,
+        userId: admin!.id,
+        role: "incident_commander",
+        grantedBy: admin!.id,
+      });
 
-    const assignedAccess = await getIncidentAccess(admin!.id, restrictedInc!.id);
-    expect(assignedAccess).not.toBeNull();
+      const assignedAccess = await getIncidentAccess(admin!.id, restrictedInc!.id);
+      expect(assignedAccess).not.toBeNull();
 
-    const unassignedAccess = await getIncidentAccess(otherUser!.id, restrictedInc!.id);
-    expect(unassignedAccess).toBeNull();
+      const unassignedAccess = await getIncidentAccess(otherUser!.id, restrictedInc!.id);
+      expect(unassignedAccess).toBeNull();
+    } finally {
+      await db.delete(incidents).where(eq(incidents.id, restrictedInc!.id));
+      await db.delete(users).where(eq(users.id, otherUser!.id));
+    }
   });
 });
