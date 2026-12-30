@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
-import { KeyRound, Lock, ShieldCheck } from "lucide-react";
+import { KeyRound, Lock } from "lucide-react";
 
 interface AuthGateProps {
   onAuthenticated: () => void;
@@ -82,9 +82,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-12">
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-6 shadow-2xl">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
-            <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-          </div>
+          <img
+            src="/icon-192x192.png"
+            alt="IR Command logo"
+            className="h-10 w-10 rounded-lg border border-slate-700 object-cover"
+          />
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-50">IR Command</h1>
             <p className="text-xs text-slate-400">

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Clock, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Clock } from "lucide-react";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { TlpBadge } from "@/components/TlpBadge";
 
@@ -57,7 +57,11 @@ export default function WarRoomPage() {
     <div className="min-h-screen bg-slate-950 p-6 text-slate-100">
       <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div className="flex items-center gap-3">
-          <ShieldCheck className="h-8 w-8 text-amber-400" aria-hidden="true" />
+          <img
+            src="/icon-192x192.png"
+            alt="IR Command logo"
+            className="h-9 w-9 rounded-lg border border-slate-700 object-cover"
+          />
           <div>
             <h1 className="text-2xl font-bold tracking-tight">IR Command | War Room</h1>
             <p className="text-xs text-slate-400">

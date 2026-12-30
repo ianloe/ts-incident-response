@@ -293,7 +293,11 @@ export function IncidentWorkspace({
       <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div className="flex items-center gap-3">
-            <ShieldCheck className="h-6 w-6 text-amber-400" aria-hidden="true" />
+            <img
+              src="/icon-192x192.png"
+              alt="IR Command logo"
+              className="h-8 w-8 rounded-lg border border-slate-700 object-cover"
+            />
             <div>
               <span className="text-base font-bold tracking-tight">IR Command</span>
               <span className="ml-2 rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">

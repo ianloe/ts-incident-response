@@ -5,6 +5,10 @@ export const metadata: Metadata = {
   title: "IR Command | Out-of-Band Incident Response",
   description:
     "Production incident response and digital evidence custody platform by Ian Loe, Tactics Solutions.",
+  icons: {
+    icon: "/icon-192x192.png",
+    apple: "/icon-192x192.png",
+  },
 };
 
 export const viewport: Viewport = {
