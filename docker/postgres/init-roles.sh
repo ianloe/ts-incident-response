@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+  DO \$\$
+  BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'ir_app') THEN
+      CREATE ROLE ir_app WITH LOGIN PASSWORD '${IR_APP_DB_PASSWORD}';
+    END IF;
+  END
+  \$\$;
+
+  GRANT CONNECT ON DATABASE ir_command TO ir_app;
+  GRANT USAGE ON SCHEMA public TO ir_app;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ir_app;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ir_app;
+EOSQL
