@@ -769,3 +769,47 @@ export const aiInteractionLogs = pgTable(
   },
   (table) => [index("ai_logs_incident_idx").on(table.incidentId)]
 );
+
+// --- Phase 6: PDF Reports & Post-Incident Reviews ---
+
+export const reports = pgTable(
+  "reports",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    reportType: text("report_type").notNull(), // executive_summary | full_technical | chain_of_custody | regulator_notification | post_incident_review
+    version: integer("version").notNull().default(1),
+    isRedacted: boolean("is_redacted").notNull().default(false),
+    status: text("status").notNull().default("draft"), // draft | approved
+    sha256: text("sha256").notNull(),
+    generatedBy: uuid("generated_by")
+      .notNull()
+      .references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("reports_incident_idx").on(table.incidentId)]
+);
+
+export const postIncidentReviews = pgTable(
+  "post_incident_reviews",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    rootCause: text("root_cause").notNull().default(""),
+    lessonsLearned: text("lessons_learned").notNull().default(""),
+    recommendations: text("recommendations").notNull().default(""),
+    correctiveActionsJson: jsonb("corrective_actions_json")
+      .$type<Array<{ id: string; title: string; owner: string; dueDate: string; status: string }>>()
+      .notNull()
+      .default([]),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("pir_incident_unique_idx").on(table.incidentId)]
+);

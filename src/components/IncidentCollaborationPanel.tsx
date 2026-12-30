@@ -8,6 +8,7 @@ import {
   CheckSquare,
   Clock,
   Download,
+  FileText,
   ListChecks,
   MessageSquare,
   Server,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { RegulatoryClocksPanel } from "./RegulatoryClocksPanel";
 import { AiAdvisoryPanel } from "./AiAdvisoryPanel";
+import { ReportsAndExportPanel } from "./ReportsAndExportPanel";
 
 interface PlaybookDef {
   id: string;
@@ -99,7 +101,7 @@ interface AssetItem {
   version: number;
 }
 
-type TabKey = "playbooks" | "clocks" | "timeline" | "tasks" | "chat" | "iocs" | "assets" | "ai";
+type TabKey = "playbooks" | "clocks" | "timeline" | "tasks" | "chat" | "iocs" | "assets" | "ai" | "reports";
 
 export function IncidentCollaborationPanel({
   incidentId,
@@ -302,6 +304,7 @@ export function IncidentCollaborationPanel({
     { key: "iocs", label: "IOCs", Icon: ShieldAlert },
     { key: "assets", label: "Assets", Icon: Server },
     { key: "ai", label: "AI Advisory", Icon: Bot },
+    { key: "reports", label: "Reports & Export", Icon: FileText },
   ];
 
   return (
@@ -502,6 +505,10 @@ export function IncidentCollaborationPanel({
       )}
 
       {tab === "ai" && <AiAdvisoryPanel incidentId={incidentId} />}
+
+      {tab === "reports" && (
+        <ReportsAndExportPanel incidentId={incidentId} canEdit={canEdit} />
+      )}
 
       {tab === "timeline" && (
         <div className="space-y-2 text-xs">

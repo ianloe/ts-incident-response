@@ -36,6 +36,13 @@
       "when": 1798636194122,
       "tag": "0004_nasty_romulus",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798636350150,
+      "tag": "0005_huge_felicia_hardy",
+      "breakpoints": true
     }
   ]
 }
