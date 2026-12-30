@@ -19,6 +19,15 @@ import { EvidencePanel } from "./EvidencePanel";
 import { IncidentCollaborationPanel } from "./IncidentCollaborationPanel";
 import { DashboardStatsBar } from "./DashboardStatsBar";
 import { LlmAdminPanel } from "./LlmAdminPanel";
+import {
+  flushOfflineQueue,
+  getEncryptedCache,
+  listOfflineQueue,
+  OfflineQueueItem,
+  removeOfflineQueueItem,
+  setEncryptedCache,
+  wipeOfflineStore,
+} from "@/lib/offline-store";
 
 interface UserProfile {
   id: string;
@@ -98,6 +107,9 @@ export function IncidentWorkspace({
     totalEntries: number;
     reason: string | null;
   } | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+  const [pendingQueue, setPendingQueue] = useState<OfflineQueueItem[]>([]);
+  const [conflicts, setConflicts] = useState<OfflineQueueItem[]>([]);
 
   const loadIncidents = useCallback(async () => {
     setLoading(true);
@@ -108,16 +120,42 @@ export function IncidentWorkspace({
       if (data.serverTimeUtc) {
         setServerOffsetMs(new Date(data.serverTimeUtc).getTime() - Date.now());
       }
-      setIncidents(data.incidents ?? []);
+      const list = data.incidents ?? [];
+      setIncidents(list);
+      await setEncryptedCache("assigned_incidents", list);
+    } catch {
+      const cached = await getEncryptedCache<IncidentItem[]>("assigned_incidents");
+      if (cached) setIncidents(cached);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+    const refreshQueue = async () => {
+      const q = await listOfflineQueue();
+      setPendingQueue(q);
+      setConflicts(q.filter((i) => i.status === "conflict"));
+    };
+    const onOnline = async () => {
+      setIsOnline(true);
+      const res = await flushOfflineQueue();
+      if (res.synced > 0) await loadIncidents();
+      await refreshQueue();
+    };
+    const onOffline = () => setIsOnline(false);
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    refreshQueue();
     loadIncidents();
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      clearInterval(timer);
+    };
   }, [loadIncidents]);
 
   function formatElapsed(declaredIso: string): string {
@@ -235,7 +273,15 @@ export function IncidentWorkspace({
   }
 
   async function handleSignOut() {
+    const q = await listOfflineQueue();
+    if (q.length > 0) {
+      const confirmed = window.confirm(
+        `You have ${q.length} unsynced offline item(s). Signing out will clear local cached data. Continue?`
+      );
+      if (!confirmed) return;
+    }
     await fetch("/api/auth/logout", { method: "POST" });
+    await wipeOfflineStore();
     onSignedOut();
   }
 
@@ -251,6 +297,14 @@ export function IncidentWorkspace({
               <span className="text-base font-bold tracking-tight">IR Command</span>
               <span className="ml-2 rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
                 {user.timezone}
+              </span>
+              <span
+                className={`ml-2 rounded px-2 py-0.5 text-xs font-medium ${
+                  isOnline ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"
+                }`}
+              >
+                {isOnline ? "Online" : "Offline"}
+                {pendingQueue.length > 0 ? ` (${pendingQueue.length} queued)` : ""}
               </span>
             </div>
           </div>
@@ -288,6 +342,34 @@ export function IncidentWorkspace({
           >
             <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{error}</span>
+          </div>
+        )}
+        {conflicts.length > 0 && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-lg border border-amber-500/60 bg-amber-950/50 p-4 text-xs text-amber-100"
+          >
+            <p className="font-semibold">
+              Sync Conflict Detected ({conflicts.length} item(s)) - Manual resolution required:
+            </p>
+            {conflicts.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-950/70 p-2">
+                <span>
+                  {c.method} {c.url}: {c.conflictDetail}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await removeOfflineQueueItem(c.id);
+                    setConflicts((prev) => prev.filter((x) => x.id !== c.id));
+                    await loadIncidents();
+                  }}
+                  className="rounded border border-amber-400 px-2 py-1 text-amber-200 hover:bg-amber-900/50"
+                >
+                  Discard local &amp; reload server
+                </button>
+              </div>
+            ))}
           </div>
         )}
 

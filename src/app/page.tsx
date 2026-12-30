@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
 import { IncidentWorkspace } from "@/components/IncidentWorkspace";
+import { wipeOfflineStore } from "@/lib/offline-store";
 
 interface MeResponse {
   authenticated: boolean;
@@ -25,6 +26,9 @@ export default function HomePage() {
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
       if (!res.ok) {
+        if (res.status === 401) {
+          await wipeOfflineStore();
+        }
         setUser(null);
         setState("unauthenticated");
         return;

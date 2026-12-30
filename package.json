@@ -5,7 +5,7 @@
   "description": "IR Command - Out-of-band Incident Response PWA by Ian Loe, Tactics Solutions",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
