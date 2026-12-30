@@ -17,6 +17,7 @@ import { SeverityBadge } from "./SeverityBadge";
 import { TlpBadge } from "./TlpBadge";
 import { EvidencePanel } from "./EvidencePanel";
 import { IncidentCollaborationPanel } from "./IncidentCollaborationPanel";
+import { DashboardStatsBar } from "./DashboardStatsBar";
 
 interface UserProfile {
   id: string;
@@ -288,6 +289,9 @@ export function IncidentWorkspace({
             <span>{error}</span>
           </div>
         )}
+
+        {/* Operational Dashboard Stats */}
+        <DashboardStatsBar />
 
         {/* Security & Integrity Controls */}
         <section
@@ -581,6 +585,7 @@ export function IncidentWorkspace({
 
                   <IncidentCollaborationPanel
                     incidentId={inc.id}
+                    serverOffsetMs={serverOffsetMs}
                     canEdit={
                       inc.myRole === "administrator" ||
                       inc.myRole === "incident_commander" ||

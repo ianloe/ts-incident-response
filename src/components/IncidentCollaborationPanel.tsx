@@ -5,12 +5,14 @@ import {
   AlertTriangle,
   BookOpen,
   CheckSquare,
+  Clock,
   Download,
   ListChecks,
   MessageSquare,
   Server,
   ShieldAlert,
 } from "lucide-react";
+import { RegulatoryClocksPanel } from "./RegulatoryClocksPanel";
 
 interface PlaybookDef {
   id: string;
@@ -95,14 +97,16 @@ interface AssetItem {
   version: number;
 }
 
-type TabKey = "playbooks" | "timeline" | "tasks" | "chat" | "iocs" | "assets";
+type TabKey = "playbooks" | "clocks" | "timeline" | "tasks" | "chat" | "iocs" | "assets";
 
 export function IncidentCollaborationPanel({
   incidentId,
   canEdit,
+  serverOffsetMs = 0,
 }: {
   incidentId: string;
   canEdit: boolean;
+  serverOffsetMs?: number;
 }) {
   const [tab, setTab] = useState<TabKey>("playbooks");
   const [availablePlaybooks, setAvailablePlaybooks] = useState<PlaybookDef[]>([]);
@@ -289,6 +293,7 @@ export function IncidentCollaborationPanel({
 
   const tabs: Array<{ key: TabKey; label: string; Icon: React.ComponentType<{ className?: string }> }> = [
     { key: "playbooks", label: "Playbooks", Icon: BookOpen },
+    { key: "clocks", label: "Regulatory Clocks", Icon: Clock },
     { key: "timeline", label: "Timeline", Icon: ListChecks },
     { key: "tasks", label: "Tasks", Icon: CheckSquare },
     { key: "chat", label: "Chat & Handover", Icon: MessageSquare },
@@ -483,6 +488,14 @@ export function IncidentCollaborationPanel({
             );
           })}
         </div>
+      )}
+
+      {tab === "clocks" && (
+        <RegulatoryClocksPanel
+          incidentId={incidentId}
+          canEdit={canEdit}
+          serverOffsetMs={serverOffsetMs}
+        />
       )}
 
       {tab === "timeline" && (

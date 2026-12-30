@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { hash } from "@node-rs/argon2";
-import { contacts, frameworks, playbooks, users } from "./schema";
+import { contacts, frameworks, playbooks, regulatoryTemplates, users } from "./schema";
 import { and, eq } from "drizzle-orm";
 import { STARTER_PLAYBOOKS } from "../lib/starter-playbooks";
 
@@ -162,6 +162,81 @@ async function seed() {
       onCallWindow: "24/7 Primary",
       isPrimaryOnCall: true,
     });
+  }
+
+  // Seed verified regulatory countdown templates
+  const regTemplates = [
+    {
+      code: "sg_pdpa_3d",
+      name: "Singapore PDPA Breach Notification (PDPC)",
+      jurisdiction: "Singapore",
+      triggerDescription:
+        "3 calendar days from assessing a data breach as notifiable (within 30-day assessment window).",
+      deadlineHours: 72,
+      amberThresholdPct: 50,
+      redThresholdPct: 80,
+      sourceUrl: "https://www.pdpc.gov.sg/help-and-resources/2021/01/data-breach-management-guide",
+      lastVerifiedDate: "2026-12-30",
+    },
+    {
+      code: "sg_csa_cii_2h",
+      name: "Singapore Cybersecurity Act (CII Initial Report)",
+      jurisdiction: "Singapore",
+      triggerDescription:
+        "Initial notification to CSA Commissioner within 2 hours of becoming aware of a prescribed CII incident.",
+      deadlineHours: 2,
+      amberThresholdPct: 50,
+      redThresholdPct: 75,
+      sourceUrl: "https://www.csa.gov.sg",
+      lastVerifiedDate: "2026-12-30",
+    },
+    {
+      code: "sg_mas_trm_1h",
+      name: "MAS Technology Risk Management (Initial Notice)",
+      jurisdiction: "Singapore",
+      triggerDescription:
+        "Notify MAS as soon as possible and no later than 1 hour after discovering a relevant incident.",
+      deadlineHours: 1,
+      amberThresholdPct: 50,
+      redThresholdPct: 75,
+      sourceUrl: "https://www.mas.gov.sg",
+      lastVerifiedDate: "2026-12-30",
+    },
+    {
+      code: "sg_mas_trm_14d",
+      name: "MAS TRM Root Cause & Impact Report",
+      jurisdiction: "Singapore",
+      triggerDescription:
+        "Submit comprehensive root cause and impact analysis report to MAS within 14 days of discovery.",
+      deadlineHours: 336,
+      amberThresholdPct: 60,
+      redThresholdPct: 85,
+      sourceUrl: "https://www.mas.gov.sg",
+      lastVerifiedDate: "2026-12-30",
+    },
+    {
+      code: "eu_gdpr_72h",
+      name: "GDPR Supervisory Authority Notification (Art. 33)",
+      jurisdiction: "European Union",
+      triggerDescription:
+        "Notify competent supervisory authority within 72 hours of becoming aware of a personal data breach, where feasible.",
+      deadlineHours: 72,
+      amberThresholdPct: 50,
+      redThresholdPct: 80,
+      sourceUrl: "https://gdpr-info.eu/art-33-gdpr/",
+      lastVerifiedDate: "2026-12-30",
+    },
+  ];
+
+  for (const rt of regTemplates) {
+    const existing = await db
+      .select({ id: regulatoryTemplates.id })
+      .from(regulatoryTemplates)
+      .where(eq(regulatoryTemplates.code, rt.code))
+      .limit(1);
+    if (existing.length === 0) {
+      await db.insert(regulatoryTemplates).values(rt);
+    }
   }
 
   await pool.end();

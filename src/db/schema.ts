@@ -626,3 +626,86 @@ export const contacts = pgTable("contacts", {
   isPrimaryOnCall: boolean("is_primary_on_call").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+// --- Phase 4: Regulatory Clocks, Notifications & Inbound Webhooks ---
+
+export const regulatoryTemplates = pgTable(
+  "regulatory_templates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    jurisdiction: text("jurisdiction").notNull(),
+    triggerDescription: text("trigger_description").notNull(),
+    deadlineHours: integer("deadline_hours").notNull(),
+    amberThresholdPct: integer("amber_threshold_pct").notNull().default(50),
+    redThresholdPct: integer("red_threshold_pct").notNull().default(80),
+    sourceUrl: text("source_url").notNull(),
+    lastVerifiedDate: text("last_verified_date").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("reg_templates_code_idx").on(table.code)]
+);
+
+export const regulatoryClocks = pgTable(
+  "regulatory_clocks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    templateId: uuid("template_id").references(() => regulatoryTemplates.id),
+    title: text("title").notNull(),
+    triggerEvent: text("trigger_event").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }).notNull(),
+    amberAt: timestamp("amber_at", { withTimezone: true }).notNull(),
+    redAt: timestamp("red_at", { withTimezone: true }).notNull(),
+    ownerId: uuid("owner_id").references(() => users.id),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    submissionReference: text("submission_reference"),
+    submissionEvidenceId: uuid("submission_evidence_id").references(() => evidenceItems.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("reg_clocks_incident_idx").on(table.incidentId)]
+);
+
+export const notificationChannels = pgTable("notification_channels", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(), // slack | teams | webhook | email_relay
+  endpointUrl: text("endpoint_url").notNull(),
+  encryptedSecret: text("encrypted_secret"),
+  allowPrivateNetwork: boolean("allow_private_network").notNull().default(false),
+  isEnabled: boolean("is_enabled").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const notificationsLog = pgTable(
+  "notifications_log",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id").references(() => notificationChannels.id, {
+      onDelete: "set null",
+    }),
+    eventType: text("event_type").notNull(),
+    status: text("status").notNull(), // sent | failed | blocked_ssrf
+    detail: text("detail").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("notif_log_incident_idx").on(table.incidentId)]
+);
+
+export const inboundWebhookEvents = pgTable(
+  "inbound_webhook_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    deliveryId: text("delivery_id").notNull(),
+    sourceSystem: text("source_system").notNull(),
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "set null" }),
+    receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("inbound_webhook_delivery_idx").on(table.deliveryId)]
+);
