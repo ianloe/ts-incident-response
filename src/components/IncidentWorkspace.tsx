@@ -19,6 +19,7 @@ import { EvidencePanel } from "./EvidencePanel";
 import { IncidentCollaborationPanel } from "./IncidentCollaborationPanel";
 import { DashboardStatsBar } from "./DashboardStatsBar";
 import { LlmAdminPanel } from "./LlmAdminPanel";
+import { UserAdminPanel } from "./UserAdminPanel";
 import {
   flushOfflineQueue,
   getEncryptedCache,
@@ -376,7 +377,12 @@ export function IncidentWorkspace({
         {/* Operational Dashboard Stats */}
         <DashboardStatsBar />
 
-        {user.orgRole === "administrator" && <LlmAdminPanel />}
+        {user.orgRole === "administrator" && (
+          <>
+            <UserAdminPanel />
+            <LlmAdminPanel />
+          </>
+        )}
 
         {/* Security & Integrity Controls */}
         <section
