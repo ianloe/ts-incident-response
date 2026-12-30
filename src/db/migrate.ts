@@ -26,6 +26,8 @@ async function runMigrations() {
         GRANT SELECT, INSERT ON TABLE audit_log TO ir_app;
         REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_checkpoints FROM ir_app;
         GRANT SELECT, INSERT ON TABLE audit_checkpoints TO ir_app;
+        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE custody_events FROM ir_app;
+        GRANT SELECT, INSERT ON TABLE custody_events TO ir_app;
       END IF;
     END
     $$;

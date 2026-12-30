@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { SeverityBadge } from "./SeverityBadge";
 import { TlpBadge } from "./TlpBadge";
+import { EvidencePanel } from "./EvidencePanel";
 
 interface UserProfile {
   id: string;
@@ -561,6 +562,21 @@ export function IncidentWorkspace({
                       </p>
                     </div>
                   </div>
+
+                  <EvidencePanel
+                    incidentId={inc.id}
+                    canCollect={
+                      inc.myRole === "incident_commander" ||
+                      inc.myRole === "responder" ||
+                      inc.myRole === "evidence_custodian"
+                    }
+                    canVerify={
+                      inc.myRole === "administrator" ||
+                      inc.myRole === "incident_commander" ||
+                      inc.myRole === "evidence_custodian" ||
+                      inc.myRole === "legal_privacy"
+                    }
+                  />
                 </article>
               ))}
             </div>

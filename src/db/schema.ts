@@ -276,3 +276,145 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
   storageStatus: text("storage_status").notNull().default("local_only"), // local_only | locked_s3
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+// --- Phase 2: Evidence, Derived Objects, Custody Ledger & Disposal ---
+
+export const evidenceTypeEnum = pgEnum("evidence_type", ["digital", "physical"]);
+
+export const scanStatusEnum = pgEnum("scan_status", [
+  "pending",
+  "clean",
+  "infected",
+  "scan_unavailable",
+]);
+
+export const custodyActionEnum = pgEnum("custody_action", [
+  "collect",
+  "view",
+  "download",
+  "transfer_requested",
+  "transfer_accepted",
+  "analyse",
+  "export",
+  "release",
+]);
+
+export const disposalStatusEnum = pgEnum("disposal_status", [
+  "pending",
+  "approved_one",
+  "approved_two",
+  "executed",
+  "rejected",
+]);
+
+export const evidenceItems = pgTable(
+  "evidence_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "restrict" }),
+    tagNumber: text("tag_number").notNull(),
+    type: evidenceTypeEnum("type").notNull().default("digital"),
+    tlpLevel: tlpLevelEnum("tlp_level").notNull().default("TLP:AMBER"),
+    title: text("title").notNull(),
+    what: text("what").notNull(),
+    sourceSystem: text("source_system").notNull(),
+    collectedBy: uuid("collected_by")
+      .notNull()
+      .references(() => users.id),
+    currentCustodianId: uuid("current_custodian_id")
+      .notNull()
+      .references(() => users.id),
+    collectedAtClient: timestamp("collected_at_client", { withTimezone: true }).notNull(),
+    collectedAtServer: timestamp("collected_at_server", { withTimezone: true }).defaultNow().notNull(),
+    clockDriftMs: integer("clock_drift_ms").notNull().default(0),
+    clockDriftFlagged: boolean("clock_drift_flagged").notNull().default(false),
+    clientTimezone: text("client_timezone").notNull().default("Asia/Singapore"),
+    whereLocation: text("where_location").notNull(),
+    howCollected: text("how_collected").notNull(),
+    toolUsed: text("tool_used").notNull(),
+    originalFilename: text("original_filename"),
+    mimeType: text("mime_type"),
+    byteSize: bigint("byte_size", { mode: "number" }).notNull().default(0),
+    sha256Client: text("sha256_client"),
+    sha256Server: text("sha256_server"),
+    objectKey: text("object_key"),
+    objectVersionId: text("object_version_id"),
+    lockMode: text("lock_mode").default("COMPLIANCE"),
+    retainUntil: timestamp("retain_until", { withTimezone: true }),
+    legalHold: boolean("legal_hold").notNull().default(false),
+    scanStatus: scanStatusEnum("scan_status").notNull().default("pending"),
+    metadataJson: jsonb("metadata_json").$type<Record<string, unknown>>().notNull().default({}),
+    isOfflineQueued: boolean("is_offline_queued").notNull().default(false),
+    clientMutationId: text("client_mutation_id"),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("evidence_tag_number_idx").on(table.tagNumber),
+    index("evidence_incident_idx").on(table.incidentId),
+  ]
+);
+
+export const evidenceDerivedObjects = pgTable(
+  "evidence_derived_objects",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    parentEvidenceId: uuid("parent_evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    kind: text("kind").notNull(), // preview | redacted | annotation
+    description: text("description").notNull().default(""),
+    objectKey: text("object_key").notNull(),
+    mimeType: text("mime_type").notNull(),
+    byteSize: bigint("byte_size", { mode: "number" }).notNull(),
+    sha256: text("sha256").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("derived_parent_idx").on(table.parentEvidenceId)]
+);
+
+export const custodyEvents = pgTable(
+  "custody_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    evidenceId: uuid("evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    action: custodyActionEnum("action").notNull(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => users.id),
+    recipientId: uuid("recipient_id").references(() => users.id),
+    recipientReauthAt: timestamp("recipient_reauth_at", { withTimezone: true }),
+    purpose: text("purpose").notNull(),
+    sha256AtEvent: text("sha256_at_event"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("custody_evidence_idx").on(table.evidenceId)]
+);
+
+export const evidenceDisposalRequests = pgTable(
+  "evidence_disposal_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    evidenceId: uuid("evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    requestedBy: uuid("requested_by")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason").notNull(),
+    approver1Id: uuid("approver_1_id").references(() => users.id),
+    approver1At: timestamp("approver_1_at", { withTimezone: true }),
+    approver2Id: uuid("approver_2_id").references(() => users.id),
+    approver2At: timestamp("approver_2_at", { withTimezone: true }),
+    status: disposalStatusEnum("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("disposal_evidence_idx").on(table.evidenceId)]
+);
