@@ -709,3 +709,63 @@ export const inboundWebhookEvents = pgTable(
   },
   (table) => [uniqueIndex("inbound_webhook_delivery_idx").on(table.deliveryId)]
 );
+
+// --- Phase 5: AI Assistance & LLM Admin Panel ---
+
+export const llmProviders = pgTable(
+  "llm_providers",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    preset: text("preset").notNull(), // openrouter | anthropic | openai | gemini | agnes | deepseek | glm | custom
+    name: text("name").notNull(),
+    baseUrl: text("base_url").notNull(),
+    apiStyle: text("api_style").notNull().default("openai"), // openai | anthropic
+    encryptedApiKey: text("encrypted_api_key"),
+    defaultModel: text("default_model").notNull().default(""),
+    fallbackModel: text("fallback_model").notNull().default(""),
+    allowPrivateNetwork: boolean("allow_private_network").notNull().default(false),
+    timeoutMs: integer("timeout_ms").notNull().default(30_000),
+    dailyTokenLimit: integer("daily_token_limit").notNull().default(500_000),
+    dailySpendLimitUsd: text("daily_spend_limit_usd").notNull().default("25.00"),
+    isDefault: boolean("is_default").notNull().default(false),
+    isEnabled: boolean("is_enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("llm_providers_preset_name_idx").on(table.preset, table.name)]
+);
+
+export const llmFeatureRoutes = pgTable(
+  "llm_feature_routes",
+  {
+    featureKey: text("feature_key").primaryKey(), // next_steps | summary | notification_draft | ioc_mitre | gap_analysis | chat
+    providerId: uuid("provider_id").references(() => llmProviders.id, { onDelete: "set null" }),
+    modelOverride: text("model_override").notNull().default(""),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  }
+);
+
+export const aiInteractionLogs = pgTable(
+  "ai_interaction_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    providerId: uuid("provider_id").references(() => llmProviders.id, { onDelete: "set null" }),
+    featureKey: text("feature_key").notNull(),
+    model: text("model").notNull(),
+    promptSha256: text("prompt_sha256").notNull(),
+    citedRecordIds: jsonb("cited_record_ids").$type<string[]>().notNull().default([]),
+    responseText: text("response_text").notNull(),
+    tokensIn: integer("tokens_in").notNull().default(0),
+    tokensOut: integer("tokens_out").notNull().default(0),
+    acceptedByUser: boolean("accepted_by_user").notNull().default(false),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("ai_logs_incident_idx").on(table.incidentId)]
+);

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  Bot,
   CheckSquare,
   Clock,
   Download,
@@ -13,6 +14,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { RegulatoryClocksPanel } from "./RegulatoryClocksPanel";
+import { AiAdvisoryPanel } from "./AiAdvisoryPanel";
 
 interface PlaybookDef {
   id: string;
@@ -97,7 +99,7 @@ interface AssetItem {
   version: number;
 }
 
-type TabKey = "playbooks" | "clocks" | "timeline" | "tasks" | "chat" | "iocs" | "assets";
+type TabKey = "playbooks" | "clocks" | "timeline" | "tasks" | "chat" | "iocs" | "assets" | "ai";
 
 export function IncidentCollaborationPanel({
   incidentId,
@@ -299,6 +301,7 @@ export function IncidentCollaborationPanel({
     { key: "chat", label: "Chat & Handover", Icon: MessageSquare },
     { key: "iocs", label: "IOCs", Icon: ShieldAlert },
     { key: "assets", label: "Assets", Icon: Server },
+    { key: "ai", label: "AI Advisory", Icon: Bot },
   ];
 
   return (
@@ -497,6 +500,8 @@ export function IncidentCollaborationPanel({
           serverOffsetMs={serverOffsetMs}
         />
       )}
+
+      {tab === "ai" && <AiAdvisoryPanel incidentId={incidentId} />}
 
       {tab === "timeline" && (
         <div className="space-y-2 text-xs">

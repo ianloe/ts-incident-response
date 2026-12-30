@@ -18,6 +18,7 @@ import { TlpBadge } from "./TlpBadge";
 import { EvidencePanel } from "./EvidencePanel";
 import { IncidentCollaborationPanel } from "./IncidentCollaborationPanel";
 import { DashboardStatsBar } from "./DashboardStatsBar";
+import { LlmAdminPanel } from "./LlmAdminPanel";
 
 interface UserProfile {
   id: string;
@@ -292,6 +293,8 @@ export function IncidentWorkspace({
 
         {/* Operational Dashboard Stats */}
         <DashboardStatsBar />
+
+        {user.orgRole === "administrator" && <LlmAdminPanel />}
 
         {/* Security & Integrity Controls */}
         <section
