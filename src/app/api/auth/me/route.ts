@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { cookies } from "next/headers";
+import { db } from "@/db";
+import { sessions } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { getCurrentUser, SESSION_COOKIE_NAME } from "@/lib/auth";
+import { sha256Hex } from "@/lib/crypto";
 
 export async function GET() {
   const user = await getCurrentUser({
@@ -7,7 +12,19 @@ export async function GET() {
     allowUnverifiedMfa: true,
   });
   if (!user) {
-    return NextResponse.json({ authenticated: false }, { status: 401 });
+    let revoked = false;
+    const rawToken = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+    if (rawToken) {
+      const [sess] = await db
+        .select({ revokedAt: sessions.revokedAt })
+        .from(sessions)
+        .where(eq(sessions.tokenHash, sha256Hex(rawToken)))
+        .limit(1);
+      if (sess?.revokedAt) {
+        revoked = true;
+      }
+    }
+    return NextResponse.json({ authenticated: false, revoked }, { status: 401 });
   }
   return NextResponse.json(
     {
