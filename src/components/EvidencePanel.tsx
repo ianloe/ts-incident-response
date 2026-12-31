@@ -104,6 +104,7 @@ export function EvidencePanel({
   const [howCollected, setHowCollected] = useState("");
   const [toolUsed, setToolUsed] = useState("");
   const [legalHold, setLegalHold] = useState(false);
+  const [retentionDays, setRetentionDays] = useState(2555);
   const [file, setFile] = useState<File | null>(null);
   const [clientHash, setClientHash] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -165,6 +166,7 @@ export function EvidencePanel({
         form.set("collectedAtClient", nowIso);
         form.set("clientTimezone", tz);
         form.set("sha256Client", sha);
+        form.set("retentionDays", String(retentionDays));
         form.set("legalHold", String(legalHold));
         form.set("file", file);
 
@@ -388,15 +390,34 @@ export function EvidencePanel({
             </div>
           )}
 
-          <label className="flex items-center gap-2 text-slate-300">
-            <input
-              type="checkbox"
-              checked={legalHold}
-              onChange={(e) => setLegalHold(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-600 bg-slate-900"
-            />
-            <span>Place under Legal Hold immediately</span>
-          </label>
+          <div className="grid gap-2 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-slate-300">Object Lock retention (1 to 3650 days)</label>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={retentionDays}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.min(3650, Math.round(Number(e.target.value) || 1)));
+                  setRetentionDays(val);
+                }}
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+              />
+              <p className="mt-1 text-[11px] text-amber-300">
+                Lock expiry: {new Date(Date.now() + retentionDays * 86_400_000).toISOString().slice(0, 10)} (cannot be shortened once locked)
+              </p>
+            </div>
+            <label className="flex items-center gap-2 self-center text-slate-300">
+              <input
+                type="checkbox"
+                checked={legalHold}
+                onChange={(e) => setLegalHold(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900"
+              />
+              <span>Place under Legal Hold immediately</span>
+            </label>
+          </div>
 
           <button
             type="submit"

@@ -6,8 +6,11 @@ import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { requireIncidentCapability } from "@/lib/rbac";
 import { sha256Hex } from "@/lib/crypto";
 import { putLockedEvidenceObject } from "@/lib/s3";
+import { scanBufferWithClamAv } from "@/lib/malware-scan";
 import { appendAuditLog } from "@/lib/audit";
 import crypto from "node:crypto";
+
+const MAX_UPLOAD_BYTES = Number(process.env.MAX_EVIDENCE_UPLOAD_BYTES ?? 100 * 1024 * 1024);
 
 export async function POST(
   req: Request,
@@ -41,19 +44,61 @@ export async function POST(
     );
   }
 
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (!Number.isFinite(contentLength) || contentLength > MAX_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { error: `Derived upload exceeds maximum size (${MAX_UPLOAD_BYTES} bytes).` },
+        { status: 413 }
+      );
+    }
+  }
+
   const form = await req.formData();
   const kindRaw = String(form.get("kind") ?? "preview");
   const kind =
     kindRaw === "redacted" || kindRaw === "annotation" ? kindRaw : "preview";
   const description = String(form.get("description") ?? "").trim();
+  const sha256Client = form.get("sha256Client")
+    ? String(form.get("sha256Client")).trim().toLowerCase()
+    : null;
   const file = form.get("file");
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Derived file upload required" }, { status: 400 });
   }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return NextResponse.json(
+      { error: `Derived upload exceeds maximum size (${MAX_UPLOAD_BYTES} bytes).` },
+      { status: 413 }
+    );
+  }
 
   const buf = Buffer.from(await file.arrayBuffer());
   const digest = sha256Hex(buf);
+  if (sha256Client && sha256Client !== digest) {
+    return NextResponse.json(
+      { error: "SHA-256 mismatch on derived file upload." },
+      { status: 400 }
+    );
+  }
+
+  const scan = await scanBufferWithClamAv(buf);
+  if (scan.status === "infected") {
+    await appendAuditLog({
+      incidentId: parent.incidentId,
+      actorId: user.id,
+      action: "evidence.derived_malware_rejected",
+      targetType: "evidence",
+      targetId: parent.id,
+      payload: { detail: scan.detail, sha256: digest },
+    });
+    return NextResponse.json(
+      { error: `Derived file rejected by malware scanner: ${scan.detail}` },
+      { status: 422 }
+    );
+  }
   const bucket = process.env.S3_BUCKET_EVIDENCE ?? "ir-evidence";
   const objectKey = `incidents/${parent.incidentId}/derived/${parent.id}/${crypto.randomUUID()}`;
 

@@ -18,6 +18,34 @@ import { scanBufferWithClamAv } from "@/lib/malware-scan";
 import crypto from "node:crypto";
 
 const CLOCK_DRIFT_THRESHOLD_MS = 5000;
+const MAX_UPLOAD_BYTES = Number(process.env.MAX_EVIDENCE_UPLOAD_BYTES ?? 100 * 1024 * 1024);
+
+async function readStreamWithLimit(
+  file: File,
+  maxBytes: number
+): Promise<{ buffer: Buffer; sha256: string } | { tooLarge: true }> {
+  if (file.size > maxBytes) {
+    return { tooLarge: true };
+  }
+  const reader = file.stream().getReader();
+  const hasher = crypto.createHash("sha256");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return { tooLarge: true };
+      }
+      hasher.update(value);
+      chunks.push(value);
+    }
+  }
+  return { buffer: Buffer.concat(chunks, total), sha256: hasher.digest("hex") };
+}
 
 export async function GET(
   _req: Request,
@@ -125,6 +153,17 @@ export async function POST(
     );
   }
 
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (!Number.isFinite(contentLength) || contentLength > MAX_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { error: `Upload exceeds maximum allowed size (${MAX_UPLOAD_BYTES} bytes).` },
+        { status: 413 }
+      );
+    }
+  }
+
   const contentType = req.headers.get("content-type") ?? "";
   const serverNow = new Date();
 
@@ -160,7 +199,7 @@ export async function POST(
     const clientIso = String(form.get("collectedAtClient") ?? "");
     if (clientIso) collectedAtClient = new Date(clientIso);
     sha256Client = form.get("sha256Client") ? String(form.get("sha256Client")).toLowerCase() : null;
-    retentionDays = Math.max(1, Number(form.get("retentionDays") ?? "2555"));
+    retentionDays = Number(form.get("retentionDays") ?? "2555");
     legalHold = form.get("legalHold") === "true";
     isOfflineQueued = form.get("isOfflineQueued") === "true";
     clientMutationId = form.get("clientMutationId") ? String(form.get("clientMutationId")) : null;
@@ -178,7 +217,14 @@ export async function POST(
     if (file instanceof File) {
       originalFilename = file.name;
       mimeType = file.type || "application/octet-stream";
-      fileBuffer = Buffer.from(await file.arrayBuffer());
+      const streamed = await readStreamWithLimit(file, MAX_UPLOAD_BYTES);
+      if ("tooLarge" in streamed) {
+        return NextResponse.json(
+          { error: `Upload exceeds maximum allowed size (${MAX_UPLOAD_BYTES} bytes).` },
+          { status: 413 }
+        );
+      }
+      fileBuffer = streamed.buffer;
       metadataJson = {
         ...metadataJson,
         originalLastModifiedMs: file.lastModified,
@@ -199,9 +245,20 @@ export async function POST(
     toolUsed = String(body.toolUsed ?? "").trim();
     clientTimezone = String(body.clientTimezone ?? user.timezone);
     if (body.collectedAtClient) collectedAtClient = new Date(body.collectedAtClient);
-    retentionDays = Math.max(1, Number(body.retentionDays ?? 2555));
+    retentionDays = Number(body.retentionDays ?? 2555);
     legalHold = Boolean(body.legalHold);
     metadataJson = typeof body.metadataJson === "object" && body.metadataJson ? body.metadataJson : {};
+  }
+
+  if (Number.isNaN(collectedAtClient.getTime())) {
+    return NextResponse.json({ error: "Invalid collectedAtClient date." }, { status: 400 });
+  }
+
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+    return NextResponse.json(
+      { error: "Retention must be an integer between 1 and 3650 days." },
+      { status: 400 }
+    );
   }
 
   if (!title || !what || !sourceSystem || !whereLocation || !howCollected || !toolUsed) {

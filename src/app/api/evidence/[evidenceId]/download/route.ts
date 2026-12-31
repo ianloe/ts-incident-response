@@ -64,6 +64,17 @@ export async function POST(
     );
   }
 
+  if (item.scanStatus !== "clean") {
+    return NextResponse.json(
+      {
+        error:
+          "Evidence file is quarantined pending malware scan and cannot be downloaded.",
+        scanStatus: item.scanStatus,
+      },
+      { status: 423 }
+    );
+  }
+
   const purpose = parsed.data.purpose;
 
   const bucket = process.env.S3_BUCKET_EVIDENCE ?? "ir-evidence";
