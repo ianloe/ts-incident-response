@@ -18,6 +18,8 @@ export function middleware(req: NextRequest) {
     "form-action 'self'",
   ].join("; ");
 
+  requestHeaders.set("Content-Security-Policy", csp);
+
   const res = NextResponse.next({
     request: { headers: requestHeaders },
   });
