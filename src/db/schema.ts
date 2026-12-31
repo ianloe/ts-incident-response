@@ -140,6 +140,14 @@ export const sessions = pgTable(
   ]
 );
 
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  attempts: integer("attempts").notNull().default(0),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  windowResetAt: timestamp("window_reset_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 // --- Frameworks & Incidents (Offline-ready concurrency & timestamps) ---
 
 export const frameworks = pgTable(

@@ -15,6 +15,7 @@ import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { getCurrentUser, verifyCsrfOrigin, verifyPassword } from "@/lib/auth";
 import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { appendAuditLog } from "@/lib/audit";
+import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 
 const transferSchema = z.discriminatedUnion("stage", [
   z.object({
@@ -323,6 +324,25 @@ export async function POST(
   }
 
   // Stage: accept — require password OR passkey assertion in THIS request (recent login does not count)
+  const ip = extractClientIp(req);
+  const [ipRl, acctRl] = await Promise.all([
+    checkRateLimitDb(`reauth:ip:${ip}`, 15, 60_000),
+    checkRateLimitDb(`reauth:acct:${user.id}`, 5, 60_000),
+  ]);
+  if (!ipRl.allowed || !acctRl.allowed) {
+    return NextResponse.json(
+      { error: "Too many re-authentication attempts. Please wait." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(Math.max(ipRl.retryAfterSec, acctRl.retryAfterSec)) },
+      }
+    );
+  }
+
+  const acceptData = parsed.data;
+  if (acceptData.stage !== "accept") {
+    return NextResponse.json({ error: "Invalid transfer stage" }, { status: 400 });
+  }
   const recipientHasCap =
     roleHasCapability(viewAuthz.effectiveRole, "evidence:collect") ||
     roleHasCapability(viewAuthz.effectiveRole, "evidence:custody_transfer");
@@ -432,7 +452,7 @@ export async function POST(
       actorId: user.id,
       recipientId: user.id,
       recipientReauthAt: now,
-      purpose: parsed.data.purpose.trim(),
+      purpose: acceptData.purpose.trim(),
       sha256AtEvent: item.sha256Server,
       occurredAt: now,
     });
@@ -461,7 +481,7 @@ export async function POST(
     payload: {
       requestId: pending.id,
       newCustodianId: user.id,
-      purpose: parsed.data.purpose.trim(),
+      purpose: acceptData.purpose.trim(),
     },
   });
 

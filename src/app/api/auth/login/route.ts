@@ -9,7 +9,8 @@ import {
   verifyCsrfOrigin,
   verifyPassword,
 } from "@/lib/auth";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimitDb, extractClientIp, resetRateLimitDb } from "@/lib/rate-limit";
+import { hash } from "@node-rs/argon2";
 import { appendAuditLog } from "@/lib/audit";
 import { decryptSecret } from "@/lib/crypto";
 import { verifySync } from "otplib";
@@ -25,15 +26,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
   }
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  const rl = checkRateLimit(`login:${ip}`, 15, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      { error: "Too many sign-in attempts. Please wait and try again." },
-      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
-    );
-  }
-
   const body = await req.json().catch(() => null);
   const parsed = loginSchema.safeParse(body);
   if (!parsed.success) {
@@ -41,6 +33,20 @@ export async function POST(req: Request) {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
+  const ip = extractClientIp(req);
+
+  const [ipRl, acctRl] = await Promise.all([
+    checkRateLimitDb(`login:ip:${ip}`, 15, 60_000),
+    checkRateLimitDb(`login:acct:${email}`, 5, 60_000),
+  ]);
+  if (!ipRl.allowed || !acctRl.allowed) {
+    const retry = Math.max(ipRl.retryAfterSec, acctRl.retryAfterSec);
+    return NextResponse.json(
+      { error: "Too many sign-in attempts. Please wait and try again." },
+      { status: 429, headers: { "Retry-After": String(retry) } }
+    );
+  }
+
   const [user] = await db
     .select()
     .from(users)
@@ -48,6 +54,8 @@ export async function POST(req: Request) {
     .limit(1);
 
   if (!user || !user.passwordHash || !user.isActive) {
+    // Constant-time mitigation: perform dummy Argon2 work so timing matches real account checks
+    await hash(parsed.data.password, { memoryCost: 19456, timeCost: 2, parallelism: 1 }).catch(() => {});
     await appendAuditLog({
       action: "auth.login_failed",
       targetType: "user",
@@ -108,6 +116,7 @@ export async function POST(req: Request) {
   });
 
   await setSessionCookie(rawToken, expiresAt);
+  await resetRateLimitDb(`login:acct:${email}`);
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
 
   await appendAuditLog({
