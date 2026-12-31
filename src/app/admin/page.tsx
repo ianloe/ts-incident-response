@@ -14,6 +14,7 @@ import {
 import { UserAdminPanel } from "@/components/UserAdminPanel";
 import { LlmAdminPanel } from "@/components/LlmAdminPanel";
 import { PlaybookAndFrameworkAdminPanel } from "@/components/PlaybookAndFrameworkAdminPanel";
+import { NotificationChannelsAdminPanel } from "@/components/NotificationChannelsAdminPanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 interface MeUser {
@@ -222,6 +223,7 @@ export default function AdminPage() {
 
         <UserAdminPanel />
         <LlmAdminPanel />
+        <NotificationChannelsAdminPanel />
         <PlaybookAndFrameworkAdminPanel />
 
         <section

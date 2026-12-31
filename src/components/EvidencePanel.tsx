@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Upload,
 } from "lucide-react";
+import { enqueueOfflineAction } from "@/lib/offline-store";
 
 interface EvidenceItem {
   id: string;
@@ -170,27 +171,75 @@ export function EvidencePanel({
         form.set("legalHold", String(legalHold));
         form.set("file", file);
 
-        res = await fetch(`/api/incidents/${incidentId}/evidence`, {
-          method: "POST",
-          body: form,
-        });
+        try {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            throw new Error("offline");
+          }
+          res = await fetch(`/api/incidents/${incidentId}/evidence`, {
+            method: "POST",
+            body: form,
+          });
+        } catch {
+          const rawBytes = new Uint8Array(await file.arrayBuffer());
+          const queued = await enqueueOfflineAction({
+            url: `/api/incidents/${incidentId}/evidence`,
+            method: "POST",
+            payload: {
+              type: "digital",
+              title,
+              what,
+              sourceSystem,
+              whereLocation,
+              howCollected,
+              toolUsed,
+              clientTimezone: tz,
+              retentionDays,
+              legalHold,
+            },
+            rawBytesForHash: rawBytes,
+            fileMeta: { name: file.name, type: file.type || "application/octet-stream" },
+          });
+          setStatusMsg(
+            `Offline: evidence queued locally (${queued.sha256AtCapture.slice(0, 12)}...) at ${queued.capturedAtClient}.`
+          );
+          setShowForm(false);
+          return;
+        }
       } else {
-        res = await fetch(`/api/incidents/${incidentId}/evidence`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "physical",
-            title,
-            what,
-            sourceSystem,
-            whereLocation,
-            howCollected,
-            toolUsed,
-            collectedAtClient: nowIso,
-            clientTimezone: tz,
-            legalHold,
-          }),
-        });
+        const physicalPayload = {
+          type: "physical",
+          title,
+          what,
+          sourceSystem,
+          whereLocation,
+          howCollected,
+          toolUsed,
+          collectedAtClient: nowIso,
+          clientTimezone: tz,
+          retentionDays,
+          legalHold,
+        };
+        try {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            throw new Error("offline");
+          }
+          res = await fetch(`/api/incidents/${incidentId}/evidence`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(physicalPayload),
+          });
+        } catch {
+          const queued = await enqueueOfflineAction({
+            url: `/api/incidents/${incidentId}/evidence`,
+            method: "POST",
+            payload: physicalPayload,
+          });
+          setStatusMsg(
+            `Offline: physical evidence queued locally at ${queued.capturedAtClient}.`
+          );
+          setShowForm(false);
+          return;
+        }
       }
 
       const data = await res.json();
