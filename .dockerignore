@@ -1,0 +1,11 @@
+.env*
+!.env.example
+node_modules
+.next
+.git
+.DS_Store
+.smbdelete*
+playwright-report
+test-results
+coverage
+*.log
