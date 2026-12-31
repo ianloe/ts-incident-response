@@ -16,6 +16,7 @@ export interface AuthenticatedUser {
   orgRole: typeof users.$inferSelect.orgRole;
   timezone: string;
   totpEnabled: boolean;
+  mustChangePassword: boolean;
   sessionId: string;
   mfaVerifiedAt: Date | null;
   reauthVerifiedAt: Date | null;
@@ -64,7 +65,9 @@ export async function clearSessionCookie() {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
-export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
+export async function getCurrentUser(options?: {
+  allowMustChangePassword?: boolean;
+}): Promise<AuthenticatedUser | null> {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!rawToken) return null;
@@ -90,6 +93,9 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
     .limit(1);
 
   if (!row) return null;
+  if (row.user.mustChangePassword && !options?.allowMustChangePassword) {
+    return null;
+  }
 
   return {
     id: row.user.id,
@@ -98,6 +104,7 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
     orgRole: row.user.orgRole,
     timezone: row.user.timezone,
     totpEnabled: row.user.totpEnabled,
+    mustChangePassword: row.user.mustChangePassword,
     sessionId: row.session.id,
     mfaVerifiedAt: row.session.mfaVerifiedAt,
     reauthVerifiedAt: row.session.reauthVerifiedAt,

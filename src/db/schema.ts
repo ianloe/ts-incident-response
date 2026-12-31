@@ -67,6 +67,7 @@ export const users = pgTable(
     oidcSubject: text("oidc_subject"),
     oidcIssuer: text("oidc_issuer"),
     totpEnabled: boolean("totp_enabled").notNull().default(false),
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
     isActive: boolean("is_active").notNull().default(true),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

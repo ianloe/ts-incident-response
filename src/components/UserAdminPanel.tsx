@@ -126,8 +126,8 @@ export function UserAdminPanel() {
         <input
           type="password"
           required
-          minLength={12}
-          placeholder="Password (min 12 chars)"
+          minLength={14}
+          placeholder="Password (min 14 chars)"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
@@ -177,13 +177,57 @@ export function UserAdminPanel() {
                   MFA: {u.totpEnabled ? "TOTP" : "Unset"} | {u.timezone}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => handleRevokeSessions(u.id)}
-                className="rounded border border-red-500/50 bg-red-950/40 px-2.5 py-1 text-[11px] text-red-200 hover:bg-red-950"
-              >
-                Revoke sessions
-              </button>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const pw = window.prompt("Enter temporary password (min 14 characters):");
+                    if (!pw) return;
+                    const res = await fetch("/api/admin/users", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "reset_password",
+                        userId: u.id,
+                        newPassword: pw,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) setErr(d.error ?? "Reset failed.");
+                    else setMsg(`Password reset for ${u.email} (must change on next sign-in).`);
+                  }}
+                  className="rounded border border-amber-500/50 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-200"
+                >
+                  Reset password
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch("/api/admin/users", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "set_active",
+                        userId: u.id,
+                        isActive: !u.isActive,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) setErr(d.error ?? "Status update failed.");
+                    else await loadUsers();
+                  }}
+                  className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200"
+                >
+                  {u.isActive ? "Disable" : "Enable"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRevokeSessions(u.id)}
+                  className="rounded border border-red-500/50 bg-red-950/40 px-2.5 py-1 text-[11px] text-red-200 hover:bg-red-950"
+                >
+                  Revoke sessions
+                </button>
+              </div>
             </div>
           ))}
         </div>
