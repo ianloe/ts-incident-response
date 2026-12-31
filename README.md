@@ -17,7 +17,7 @@ IR Command is built for security teams managing a live incident when responders 
 ## Key Features & Functions
 
 ### 1. Out-of-Band Access, Roles & Team Collaboration
-- **Local-First Authentication**: Argon2id password authentication with WebAuthn Passkeys and TOTP MFA, plus optional OIDC single sign-on.
+- **Local-First Authentication**: Argon2id password authentication with mandatory MFA (WebAuthn Passkeys, TOTP, and one-time recovery codes).
 - **Per-Incident Access Control**: Nine distinct roles (`Administrator`, `Incident Commander`, `Responder`, `Evidence Custodian`, `Scribe`, `Legal/Privacy`, `Communications`, `Executive`, and time-limited `External Party`) enforced server-side on every request.
 - **Restricted Incidents**: Sensitive cases (such as insider investigations) are invisible (`404`) to anyone not explicitly assigned, including unassigned administrators.
 - **Real-Time Collaboration**: Server-Sent Events (SSE) updates, incident chat with `@mentions`, shift handover notes, tasks with due times, decision log, TLP 2.0 markings, and optimistic concurrency checks that prevent silent overwrites.
@@ -66,10 +66,10 @@ IR Command is built for security teams managing a live incident when responders 
 
 ## Quick Start (Docker Compose)
 
-1. Copy `.env.example` to `.env` and set strong random secrets for `POSTGRES_PASSWORD`, `IR_APP_DB_PASSWORD`, `SESSION_SECRET`, `ENCRYPTION_KEY`, and `AUDIT_SIGNING_SECRET`.
-2. Start PostgreSQL 19 and RustFS:
+1. Copy `.env.example` to `.env` and set strong random secrets for `POSTGRES_PASSWORD`, `IR_APP_DB_PASSWORD`, `ENCRYPTION_KEY`, `AUDIT_SIGNING_SECRET`, `EXPORT_SIGNING_SECRET`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY`.
+2. Start all services (PostgreSQL 19, RustFS, ClamAV, database migrations, and the application):
    ```sh
-   docker compose up -d postgres rustfs
+   docker compose up -d
    ```
 3. Install dependencies, run migrations, and seed default frameworks, playbooks, regulatory templates, and the initial administrator (`admin@ir-command.local`):
    ```sh

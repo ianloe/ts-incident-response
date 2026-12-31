@@ -3,6 +3,11 @@ export interface OfflineQueueItem {
   url: string;
   method: "POST" | "PATCH";
   payload: Record<string, unknown>;
+  file?: {
+    name: string;
+    type: string;
+    base64: string;
+  };
   capturedAtClient: string;
   sha256AtCapture: string;
   status: "pending" | "conflict" | "error";
@@ -129,11 +134,35 @@ export async function getEncryptedCache<T>(cacheKey: string): Promise<T | null> 
   return await decryptJsonWithWebCrypto<T>(key, record);
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 export async function enqueueOfflineAction(params: {
   url: string;
   method: "POST" | "PATCH";
   payload: Record<string, unknown>;
   rawBytesForHash?: Uint8Array;
+  fileMeta?: { name: string; type: string };
 }): Promise<OfflineQueueItem> {
   const capturedAtClient = new Date().toISOString();
   const hashSource =
@@ -156,6 +185,15 @@ export async function enqueueOfflineAction(params: {
       sha256Client: sha256AtCapture,
       isOfflineQueued: true,
     },
+    ...(params.rawBytesForHash && params.fileMeta
+      ? {
+          file: {
+            name: params.fileMeta.name,
+            type: params.fileMeta.type,
+            base64: uint8ToBase64(params.rawBytesForHash),
+          },
+        }
+      : {}),
     capturedAtClient,
     sha256AtCapture,
     status: "pending",
@@ -225,11 +263,33 @@ export async function flushOfflineQueue(): Promise<{
       continue;
     }
     try {
-      const res = await fetch(item.url, {
-        method: item.method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(item.payload),
-      });
+      let res: Response;
+      if (item.file) {
+        const form = new FormData();
+        for (const [k, v] of Object.entries(item.payload)) {
+          if (v !== undefined && v !== null) {
+            form.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+          }
+        }
+        const bytes = base64ToUint8(item.file.base64);
+        const ab = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(ab).set(bytes);
+        form.set(
+          "file",
+          new Blob([ab], { type: item.file.type || "application/octet-stream" }),
+          item.file.name
+        );
+        res = await fetch(item.url, {
+          method: item.method,
+          body: form,
+        });
+      } else {
+        res = await fetch(item.url, {
+          method: item.method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(item.payload),
+        });
+      }
       if (res.status === 409) {
         const d = await res.json().catch(() => ({}));
         const updated: OfflineQueueItem = {
