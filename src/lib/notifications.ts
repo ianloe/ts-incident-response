@@ -2,7 +2,7 @@ import { db } from "@/db";
 import { notificationChannels, notificationsLog } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { decryptSecret, hmacSha256Hex } from "./crypto";
-import { validateOutboundUrl } from "./ssrf";
+import { pinnedFetch, validateOutboundUrl } from "./ssrf";
 
 export async function dispatchIncidentNotification(params: {
   incidentId: string;
@@ -50,12 +50,16 @@ export async function dispatchIncidentNotification(params: {
     }
 
     try {
-      const res = await fetch(check.url.toString(), {
-        method: "POST",
-        headers,
-        body: bodyStr,
-        signal: AbortSignal.timeout(8000),
-      });
+      const res = await pinnedFetch(
+        check.url.toString(),
+        {
+          method: "POST",
+          headers,
+          body: bodyStr,
+          timeoutMs: 8000,
+        },
+        ch.allowPrivateNetwork
+      );
       await db.insert(notificationsLog).values({
         incidentId: params.incidentId,
         channelId: ch.id,

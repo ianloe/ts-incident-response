@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { llmFeatureRoutes, llmProviders } from "@/db/schema";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { appendAuditLog } from "@/lib/audit";
@@ -96,6 +96,29 @@ export async function POST(req: Request) {
   }
 
   const data = parsed.data;
+  const [existingProvider] = await db
+    .select()
+    .from(llmProviders)
+    .where(
+      and(
+        eq(llmProviders.preset, data.preset),
+        eq(llmProviders.name, data.name.trim())
+      )
+    )
+    .limit(1);
+
+  if (
+    existingProvider?.encryptedApiKey &&
+    (existingProvider.baseUrl !== data.baseUrl.trim() ||
+      existingProvider.apiStyle !== data.apiStyle) &&
+    (!data.apiKey || data.apiKey.trim().length === 0)
+  ) {
+    return NextResponse.json(
+      { error: "Re-enter the API key when changing the provider or base URL." },
+      { status: 400 }
+    );
+  }
+
   const ssrfCheck = await validateOutboundUrl(data.baseUrl, data.allowPrivateNetwork);
   if (!ssrfCheck.ok) {
     return NextResponse.json(
@@ -210,6 +233,17 @@ export async function PATCH(req: Request) {
       },
     })
     .returning();
+
+  await appendAuditLog({
+    actorId: user.id,
+    action: "admin.llm_feature_route_updated",
+    targetType: "llm_feature_route",
+    targetId: parsed.data.featureKey,
+    payload: {
+      providerId: parsed.data.providerId,
+      modelOverride: parsed.data.modelOverride,
+    },
+  });
 
   return NextResponse.json({ route });
 }
