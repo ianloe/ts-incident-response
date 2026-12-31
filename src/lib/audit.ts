@@ -2,10 +2,13 @@ import { db } from "@/db";
 import { auditCheckpoints, auditLog } from "@/db/schema";
 import { asc, desc, sql } from "drizzle-orm";
 import { hmacSha256Hex, sha256Hex } from "./crypto";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { listAndReadAuditCheckpoints, putLockedEvidenceObject } from "./s3";
 
 export const GENESIS_HASH = "0".repeat(64);
+export const CURRENT_HASH_VERSION = 2;
 const AUDIT_LOCK_KEY = 9042001;
+const CHECKPOINT_INTERVAL_ENTRIES = 100;
+const CHECKPOINT_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface AuditEntryInput {
   incidentId?: string | null;
@@ -51,6 +54,7 @@ export function computeAuditEntryHash(params: {
   targetId: string;
   payloadJson: Record<string, unknown>;
   createdAtIso: string;
+  hashVersion?: number;
 }): string {
   const material = [
     params.prevHash,
@@ -62,6 +66,9 @@ export function computeAuditEntryHash(params: {
     canonicalJson(params.payloadJson),
     params.createdAtIso,
   ].join("|");
+  if ((params.hashVersion ?? 1) >= 2) {
+    return hmacSha256Hex(material);
+  }
   return sha256Hex(material);
 }
 
@@ -70,7 +77,7 @@ export function computeAuditEntryHash(params: {
  * by pg_advisory_xact_lock and a gapless chain_seq counter.
  */
 export async function appendAuditLog(entry: AuditEntryInput) {
-  return await db.transaction(async (tx) => {
+  const inserted = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${AUDIT_LOCK_KEY})`);
 
     const [latest] = await tx
@@ -101,6 +108,7 @@ export async function appendAuditLog(entry: AuditEntryInput) {
       targetId: entry.targetId,
       payloadJson,
       createdAtIso: now.toISOString(),
+      hashVersion: CURRENT_HASH_VERSION,
     });
 
     const [inserted] = await tx
@@ -108,6 +116,7 @@ export async function appendAuditLog(entry: AuditEntryInput) {
       .values({
         chainSeq: nextChainSeq,
         epoch,
+        hashVersion: CURRENT_HASH_VERSION,
         incidentId: entry.incidentId ?? null,
         actorId: entry.actorId ?? null,
         action: entry.action,
@@ -122,6 +131,44 @@ export async function appendAuditLog(entry: AuditEntryInput) {
 
     return inserted!;
   });
+
+  await maybeAutoCheckpoint(inserted.chainSeq);
+  return inserted;
+}
+
+let lastAutoCheckpointAttemptAt = 0;
+
+/**
+ * Publishes an automatic checkpoint every CHECKPOINT_INTERVAL_ENTRIES or
+ * CHECKPOINT_INTERVAL_MS.
+ */
+async function maybeAutoCheckpoint(chainSeq: number) {
+  const nowMs = Date.now();
+  if (nowMs - lastAutoCheckpointAttemptAt < 10_000 && chainSeq % CHECKPOINT_INTERVAL_ENTRIES !== 0) {
+    return;
+  }
+  lastAutoCheckpointAttemptAt = nowMs;
+  try {
+    const [latestCp] = await db
+      .select({ createdAt: auditCheckpoints.createdAt })
+      .from(auditCheckpoints)
+      .orderBy(desc(auditCheckpoints.createdAt))
+      .limit(1);
+
+    const dueByCount = chainSeq > 0 && chainSeq % CHECKPOINT_INTERVAL_ENTRIES === 0;
+    const dueByTime =
+      !latestCp ||
+      Date.now() - latestCp.createdAt.getTime() >= CHECKPOINT_INTERVAL_MS;
+
+    if (dueByCount || dueByTime) {
+      await publishAuditCheckpoint();
+    }
+  } catch (err) {
+    console.warn(
+      "[AUDIT CHECKPOINT WARNING] Automatic checkpoint failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
 }
 
 export interface AuditVerificationResult {
@@ -218,6 +265,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
       targetId: row.targetId,
       payloadJson: row.payloadJson,
       createdAtIso: row.createdAt.toISOString(),
+      hashVersion: row.hashVersion,
     });
 
     if (recomputed !== row.entryHash) {
@@ -234,6 +282,76 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     expectedChainSeq += 1;
   }
 
+  // Verify against S3 Object Lock checkpoints and DB checkpoints
+  const bySeq = new Map(rows.map((r) => [r.seq, r]));
+  const bucket = process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints";
+  const s3Result = await listAndReadAuditCheckpoints(bucket);
+  const dbCheckpoints = await db.select().from(auditCheckpoints);
+
+  if (s3Result.error && dbCheckpoints.some((c) => c.storageStatus === "locked_s3")) {
+    return {
+      valid: false,
+      totalEntries: rows.length,
+      brokenAtSeq: null,
+      reason: `Cannot read S3 audit checkpoints: ${s3Result.error}`,
+      epochs,
+    };
+  }
+
+  for (const cp of s3Result.checkpoints) {
+    const material = `${cp.seqFrom}:${cp.seqTo}:${cp.headHash}`;
+    if (hmacSha256Hex(material) !== cp.hmacSignature) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Invalid HMAC signature on S3 checkpoint ${cp.key}.`,
+        epochs,
+      };
+    }
+    const rowAtHead = bySeq.get(cp.seqTo);
+    if (!rowAtHead) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain is shorter than published S3 checkpoint (missing seq ${cp.seqTo}).`,
+        epochs,
+      };
+    }
+    if (rowAtHead.entryHash !== cp.headHash) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain differs from published S3 checkpoint at seq ${cp.seqTo}.`,
+        epochs,
+      };
+    }
+  }
+
+  for (const cp of dbCheckpoints) {
+    const rowAtHead = bySeq.get(cp.seqTo);
+    if (!rowAtHead) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain is shorter than recorded checkpoint (missing seq ${cp.seqTo}).`,
+        epochs,
+      };
+    }
+    if (rowAtHead.entryHash !== cp.headHash) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain differs from recorded checkpoint at seq ${cp.seqTo}.`,
+        epochs,
+      };
+    }
+  }
+
   return {
     valid: true,
     totalEntries: rows.length,
@@ -244,7 +362,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
 }
 
 /**
- * Publishes a signed checkpoint of the current audit chain head.
+ * Publishes a signed checkpoint of the current audit chain head to Object Lock S3.
  */
 export async function publishAuditCheckpoint() {
   const rows = await db
@@ -262,35 +380,38 @@ export async function publishAuditCheckpoint() {
   const hmacSignature = hmacSha256Hex(material);
   const objectKey = `checkpoints/seq-${first.seq}-${last.seq}-${Date.now()}.json`;
 
-  let storageStatus = "local_only";
-  if (process.env.S3_ENDPOINT && process.env.S3_ACCESS_KEY && process.env.S3_SECRET_KEY) {
+  let storageStatus = "publish_failed";
+  let warning: string | undefined;
+
+  if (!process.env.S3_ENDPOINT || !process.env.S3_ACCESS_KEY || !process.env.S3_SECRET_KEY) {
+    warning = "S3 object storage is not configured; audit checkpoint could not be locked remotely.";
+    console.warn(`[AUDIT CHECKPOINT WARNING] ${warning}`);
+  } else {
     try {
-      const s3 = new S3Client({
-        endpoint: process.env.S3_ENDPOINT,
-        region: process.env.S3_REGION ?? "us-east-1",
-        credentials: {
-          accessKeyId: process.env.S3_ACCESS_KEY,
-          secretAccessKey: process.env.S3_SECRET_KEY,
-        },
-        forcePathStyle: true,
-      });
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints",
-          Key: objectKey,
-          Body: JSON.stringify({
+      const bucket = process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints";
+      const retainUntil = new Date(Date.now() + 2555 * 86_400_000);
+      await putLockedEvidenceObject({
+        bucket,
+        key: objectKey,
+        body: Buffer.from(
+          JSON.stringify({
             seqFrom: first.seq,
             seqTo: last.seq,
             headHash: last.entryHash,
             hmacSignature,
             publishedAt: new Date().toISOString(),
           }),
-          ContentType: "application/json",
-        })
-      );
+          "utf-8"
+        ),
+        contentType: "application/json",
+        retainUntil,
+        legalHold: false,
+      });
       storageStatus = "locked_s3";
-    } catch {
-      storageStatus = "local_only";
+    } catch (err) {
+      warning = err instanceof Error ? err.message : "Failed to upload audit checkpoint to S3";
+      console.warn(`[AUDIT CHECKPOINT WARNING] ${warning}`);
+      storageStatus = "publish_failed";
     }
   }
 
@@ -306,5 +427,5 @@ export async function publishAuditCheckpoint() {
     })
     .returning();
 
-  return checkpoint;
+  return { ...checkpoint!, warning };
 }

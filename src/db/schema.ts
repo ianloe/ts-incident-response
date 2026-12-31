@@ -303,6 +303,7 @@ export const auditLog = pgTable(
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
     chainSeq: bigint("chain_seq", { mode: "number" }).notNull().default(0),
     epoch: integer("epoch").notNull().default(1),
+    hashVersion: integer("hash_version").notNull().default(1),
     id: uuid("id").defaultRandom().notNull(),
     incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "restrict" }),
     actorId: uuid("actor_id").references(() => users.id, { onDelete: "restrict" }),
