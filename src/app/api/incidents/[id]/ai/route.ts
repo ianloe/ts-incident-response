@@ -9,7 +9,7 @@ import {
   llmProviders,
   timelineEntries,
 } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { decryptSecret, sha256Hex } from "@/lib/crypto";
@@ -337,10 +337,15 @@ export async function PATCH(
   const [updated] = await db
     .update(aiInteractionLogs)
     .set({ acceptedByUser: true, acceptedAt: new Date() })
-    .where(eq(aiInteractionLogs.id, parsed.data.interactionId))
+    .where(
+      and(
+        eq(aiInteractionLogs.id, parsed.data.interactionId),
+        eq(aiInteractionLogs.incidentId, id)
+      )
+    )
     .returning();
 
-  if (!updated || updated.incidentId !== id) {
+  if (!updated) {
     return NextResponse.json({ error: "Interaction not found" }, { status: 404 });
   }
 
