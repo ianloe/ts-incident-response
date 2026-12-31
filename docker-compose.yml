@@ -1,15 +1,15 @@
 services:
   postgres:
-    image: postgres:19-alpine
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: ir-command-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ir_command
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_admin_password}
-      IR_APP_DB_PASSWORD: ${IR_APP_DB_PASSWORD:-change_me_ir_app_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      IR_APP_DB_PASSWORD: ${IR_APP_DB_PASSWORD:?IR_APP_DB_PASSWORD is required}
     ports:
-      - "${POSTGRES_PORT:-5439}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5439}:5432"
     volumes:
       - pgdata:/var/lib/postgresql
       - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
@@ -20,18 +20,18 @@ services:
       retries: 10
 
   rustfs:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     container_name: ir-command-rustfs
     restart: unless-stopped
     environment:
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "true"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - rustfsdata:/data
     healthcheck:
@@ -40,6 +40,75 @@ services:
       timeout: 5s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:1.4
+    container_name: ir-command-clamav
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - clamavdata:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  migrate:
+    build:
+      context: .
+      target: deps
+    container_name: ir-command-migrate
+    restart: "no"
+    working_dir: /app
+    command: ["sh", "-c", "npx tsx src/db/migrate.ts"]
+    environment:
+      DATABASE_ADMIN_URL: "postgres://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/ir_command"
+      DATABASE_URL: "postgres://ir_app:${IR_APP_DB_PASSWORD:?IR_APP_DB_PASSWORD is required}@postgres:5432/ir_command"
+    volumes:
+      - ./src:/app/src:ro
+      - ./drizzle:/app/drizzle:ro
+      - ./tsconfig.json:/app/tsconfig.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+    container_name: ir-command-app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-IR Command}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-http://localhost:3000}
+      DATABASE_URL: "postgres://ir_app:${IR_APP_DB_PASSWORD:?IR_APP_DB_PASSWORD is required}@postgres:5432/ir_command"
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      AUDIT_SIGNING_SECRET: ${AUDIT_SIGNING_SECRET:?AUDIT_SIGNING_SECRET is required}
+      EXPORT_SIGNING_SECRET: ${EXPORT_SIGNING_SECRET:?EXPORT_SIGNING_SECRET is required}
+      S3_ENDPOINT: "http://rustfs:9000"
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
+      S3_BUCKET_EVIDENCE: ${S3_BUCKET_EVIDENCE:-ir-evidence}
+      S3_BUCKET_AUDIT: ${S3_BUCKET_AUDIT:-ir-audit-checkpoints}
+      CLAMD_HOST: "clamav"
+      CLAMD_PORT: "3310"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      clamav:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
   rustfsdata:
+  clamavdata:

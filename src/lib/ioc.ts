@@ -31,18 +31,23 @@ export interface IocRecordForExport {
   createdAt: Date;
 }
 
+function csvCell(raw: string): string {
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function buildIocCsv(items: IocRecordForExport[]): string {
   const header = "id,type,value,defanged_value,tlp,confidence,notes,created_at";
   const rows = items.map((i) =>
     [
-      i.id,
-      i.type,
-      JSON.stringify(i.value),
-      JSON.stringify(i.defangedValue),
-      i.tlpLevel,
-      String(i.confidence),
-      JSON.stringify(i.notes),
-      i.createdAt.toISOString(),
+      csvCell(i.id),
+      csvCell(i.type),
+      csvCell(i.value),
+      csvCell(i.defangedValue),
+      csvCell(i.tlpLevel),
+      csvCell(String(i.confidence)),
+      csvCell(i.notes),
+      csvCell(i.createdAt.toISOString()),
     ].join(",")
   );
   return [header, ...rows].join("\n");

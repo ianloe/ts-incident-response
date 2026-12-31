@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { contacts } from "@/db/schema";
 import { desc } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
+import { roleHasCapability } from "@/lib/rbac";
 import { appendAuditLog } from "@/lib/audit";
 
 const contactSchema = z.object({
@@ -20,6 +21,9 @@ export async function GET() {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  }
+  if (!roleHasCapability(user.orgRole, "contacts:view")) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const rows = await db

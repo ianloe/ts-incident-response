@@ -7,7 +7,7 @@ import { verify } from "@node-rs/argon2";
 
 export const SESSION_COOKIE_NAME = "ir_cmd_session";
 const SESSION_TTL_HOURS = 12;
-const REAUTH_WINDOW_MINUTES = 15;
+const REAUTH_WINDOW_MINUTES = 5;
 
 export interface AuthenticatedUser {
   id: string;
@@ -16,6 +16,7 @@ export interface AuthenticatedUser {
   orgRole: typeof users.$inferSelect.orgRole;
   timezone: string;
   totpEnabled: boolean;
+  mustChangePassword: boolean;
   sessionId: string;
   mfaVerifiedAt: Date | null;
   reauthVerifiedAt: Date | null;
@@ -64,7 +65,10 @@ export async function clearSessionCookie() {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
-export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
+export async function getCurrentUser(options?: {
+  allowMustChangePassword?: boolean;
+  allowUnverifiedMfa?: boolean;
+}): Promise<AuthenticatedUser | null> {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!rawToken) return null;
@@ -90,6 +94,12 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
     .limit(1);
 
   if (!row) return null;
+  if (row.user.mustChangePassword && !options?.allowMustChangePassword) {
+    return null;
+  }
+  if (!row.session.mfaVerifiedAt && !options?.allowUnverifiedMfa) {
+    return null;
+  }
 
   return {
     id: row.user.id,
@@ -98,16 +108,20 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
     orgRole: row.user.orgRole,
     timezone: row.user.timezone,
     totpEnabled: row.user.totpEnabled,
+    mustChangePassword: row.user.mustChangePassword,
     sessionId: row.session.id,
     mfaVerifiedAt: row.session.mfaVerifiedAt,
     reauthVerifiedAt: row.session.reauthVerifiedAt,
   };
 }
 
-export function isReauthFresh(reauthVerifiedAt: Date | null): boolean {
+export function isReauthFresh(
+  reauthVerifiedAt: Date | null,
+  maxMinutes = REAUTH_WINDOW_MINUTES
+): boolean {
   if (!reauthVerifiedAt) return false;
   const ageMs = Date.now() - reauthVerifiedAt.getTime();
-  return ageMs <= REAUTH_WINDOW_MINUTES * 60 * 1000;
+  return ageMs <= maxMinutes * 60 * 1000;
 }
 
 export async function verifyPassword(hashStr: string, plaintext: string): Promise<boolean> {
@@ -129,11 +143,23 @@ export async function verifyCsrfOrigin(): Promise<boolean> {
   const hdrs = await headers();
   const origin = hdrs.get("origin");
   const host = hdrs.get("host");
+  const forwardedHost = hdrs.get("x-forwarded-host");
   if (!origin) return true; // Non-browser clients without Origin header
-  if (!host) return false;
   try {
     const parsed = new URL(origin);
-    return parsed.host === host;
+    if (host && parsed.host === host) return true;
+    if (
+      Number(process.env.TRUSTED_PROXY_COUNT ?? "0") > 0 &&
+      forwardedHost &&
+      parsed.host === forwardedHost.split(",")[0]!.trim()
+    ) {
+      return true;
+    }
+    if (process.env.APP_URL) {
+      const appUrl = new URL(process.env.APP_URL);
+      if (parsed.host === appUrl.host) return true;
+    }
+    return false;
   } catch {
     return false;
   }

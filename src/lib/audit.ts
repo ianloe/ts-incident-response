@@ -1,10 +1,14 @@
 import { db } from "@/db";
 import { auditCheckpoints, auditLog } from "@/db/schema";
-import { asc, desc } from "drizzle-orm";
+import { asc, desc, sql } from "drizzle-orm";
 import { hmacSha256Hex, sha256Hex } from "./crypto";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { listAndReadAuditCheckpoints, putLockedEvidenceObject } from "./s3";
 
 export const GENESIS_HASH = "0".repeat(64);
+export const CURRENT_HASH_VERSION = 2;
+const AUDIT_LOCK_KEY = 9042001;
+const CHECKPOINT_INTERVAL_ENTRIES = 100;
+const CHECKPOINT_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface AuditEntryInput {
   incidentId?: string | null;
@@ -17,17 +21,25 @@ export interface AuditEntryInput {
 
 /**
  * Canonicalises JSON keys deterministically so entry hashes are reproducible.
+ * Treats undefined identically to JSON.stringify / PostgreSQL jsonb:
+ * - Object properties with undefined values are omitted.
+ * - Array elements that are undefined become null.
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
+  if (value === null || value === undefined) {
+    return "null";
+  }
+  if (typeof value !== "object") {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+    return `[${value
+      .map((item) => (item === undefined ? "null" : canonicalJson(item)))
+      .join(",")}]`;
   }
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b)
-  );
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
   return `{${entries
     .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
     .join(",")}}`;
@@ -42,6 +54,7 @@ export function computeAuditEntryHash(params: {
   targetId: string;
   payloadJson: Record<string, unknown>;
   createdAtIso: string;
+  hashVersion?: number;
 }): string {
   const material = [
     params.prevHash,
@@ -53,23 +66,39 @@ export function computeAuditEntryHash(params: {
     canonicalJson(params.payloadJson),
     params.createdAtIso,
   ].join("|");
+  if ((params.hashVersion ?? 1) >= 2) {
+    return hmacSha256Hex(material);
+  }
   return sha256Hex(material);
 }
 
 /**
- * Appends a hash-chained row to audit_log inside a serialised transaction.
+ * Appends a hash-chained row to audit_log inside a transaction serialised
+ * by pg_advisory_xact_lock and a gapless chain_seq counter.
  */
 export async function appendAuditLog(entry: AuditEntryInput) {
-  return await db.transaction(async (tx) => {
+  const inserted = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${AUDIT_LOCK_KEY})`);
+
     const [latest] = await tx
-      .select({ seq: auditLog.seq, entryHash: auditLog.entryHash })
+      .select({
+        seq: auditLog.seq,
+        chainSeq: auditLog.chainSeq,
+        epoch: auditLog.epoch,
+        entryHash: auditLog.entryHash,
+      })
       .from(auditLog)
-      .orderBy(desc(auditLog.seq))
+      .orderBy(desc(auditLog.chainSeq), desc(auditLog.seq))
       .limit(1);
 
     const prevHash = latest?.entryHash ?? GENESIS_HASH;
+    const nextChainSeq = (latest?.chainSeq && latest.chainSeq > 0 ? latest.chainSeq : latest?.seq ?? 0) + 1;
+    const epoch = latest?.epoch ?? 1;
     const now = new Date();
-    const payloadJson = entry.payload ?? {};
+    const payloadJson = entry.payload
+      ? (JSON.parse(canonicalJson(entry.payload)) as Record<string, unknown>)
+      : {};
+
     const entryHash = computeAuditEntryHash({
       prevHash,
       incidentId: entry.incidentId ?? null,
@@ -79,11 +108,15 @@ export async function appendAuditLog(entry: AuditEntryInput) {
       targetId: entry.targetId,
       payloadJson,
       createdAtIso: now.toISOString(),
+      hashVersion: CURRENT_HASH_VERSION,
     });
 
     const [inserted] = await tx
       .insert(auditLog)
       .values({
+        chainSeq: nextChainSeq,
+        epoch,
+        hashVersion: CURRENT_HASH_VERSION,
         incidentId: entry.incidentId ?? null,
         actorId: entry.actorId ?? null,
         action: entry.action,
@@ -98,6 +131,44 @@ export async function appendAuditLog(entry: AuditEntryInput) {
 
     return inserted!;
   });
+
+  await maybeAutoCheckpoint(inserted.chainSeq);
+  return inserted;
+}
+
+let lastAutoCheckpointAttemptAt = 0;
+
+/**
+ * Publishes an automatic checkpoint every CHECKPOINT_INTERVAL_ENTRIES or
+ * CHECKPOINT_INTERVAL_MS.
+ */
+async function maybeAutoCheckpoint(chainSeq: number) {
+  const nowMs = Date.now();
+  if (nowMs - lastAutoCheckpointAttemptAt < 10_000 && chainSeq % CHECKPOINT_INTERVAL_ENTRIES !== 0) {
+    return;
+  }
+  lastAutoCheckpointAttemptAt = nowMs;
+  try {
+    const [latestCp] = await db
+      .select({ createdAt: auditCheckpoints.createdAt })
+      .from(auditCheckpoints)
+      .orderBy(desc(auditCheckpoints.createdAt))
+      .limit(1);
+
+    const dueByCount = chainSeq > 0 && chainSeq % CHECKPOINT_INTERVAL_ENTRIES === 0;
+    const dueByTime =
+      !latestCp ||
+      Date.now() - latestCp.createdAt.getTime() >= CHECKPOINT_INTERVAL_MS;
+
+    if (dueByCount || dueByTime) {
+      await publishAuditCheckpoint();
+    }
+  } catch (err) {
+    console.warn(
+      "[AUDIT CHECKPOINT WARNING] Automatic checkpoint failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
 }
 
 export interface AuditVerificationResult {
@@ -105,24 +176,73 @@ export interface AuditVerificationResult {
   totalEntries: number;
   brokenAtSeq: number | null;
   reason: string | null;
+  epochs: Array<{
+    epoch: number;
+    seq: number;
+    reason: string;
+    recordedAt: string;
+  }>;
 }
 
 /**
- * Recomputes every entry hash and verifies prevHash links from genesis.
+ * Recomputes every entry hash and verifies prevHash links and gapless chainSeq.
+ * Reports any recorded new chain epochs openly.
  */
 export async function verifyAuditChain(): Promise<AuditVerificationResult> {
-  const rows = await db.select().from(auditLog).orderBy(asc(auditLog.seq));
+  const rows = await db
+    .select()
+    .from(auditLog)
+    .orderBy(asc(auditLog.chainSeq), asc(auditLog.seq));
 
-  let expectedPrev = GENESIS_HASH;
-  let expectedSeq = 1;
+  const epochs: AuditVerificationResult["epochs"] = [];
+  let latestEpochIndex = -1;
 
-  for (const row of rows) {
-    if (row.seq !== expectedSeq) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.action === "audit.new_chain_epoch") {
+      const payload = row.payloadJson ?? {};
+      const sigMaterial = `${row.epoch}:${row.chainSeq}:${String(payload.breakDescription ?? "")}`;
+      const expectedSig = hmacSha256Hex(sigMaterial);
+      if (payload.epochSignature !== expectedSig) {
+        return {
+          valid: false,
+          totalEntries: rows.length,
+          brokenAtSeq: row.seq,
+          reason: `Invalid epoch signature at seq ${row.seq}.`,
+          epochs,
+        };
+      }
+      epochs.push({
+        epoch: row.epoch,
+        seq: row.seq,
+        reason: String(payload.breakDescription ?? "New chain epoch"),
+        recordedAt: row.createdAt.toISOString(),
+      });
+      latestEpochIndex = i;
+    }
+  }
+
+  const startIndex = latestEpochIndex >= 0 ? latestEpochIndex + 1 : 0;
+  let expectedPrev =
+    latestEpochIndex >= 0 ? rows[latestEpochIndex]!.entryHash : GENESIS_HASH;
+  let expectedChainSeq =
+    latestEpochIndex >= 0 ? rows[latestEpochIndex]!.chainSeq + 1 : 1;
+
+  for (let i = startIndex; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.chainSeq === 0 && latestEpochIndex < 0) {
+      expectedPrev = row.entryHash;
+      expectedChainSeq = row.seq + 1;
+      continue;
+    }
+
+    if (row.chainSeq !== expectedChainSeq) {
       return {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Sequence gap detected: expected ${expectedSeq}, found ${row.seq} (possible row deletion).`,
+        reason: `Chain sequence gap detected: expected chain_seq ${expectedChainSeq}, found ${row.chainSeq} (possible row deletion).`,
+        epochs,
       };
     }
 
@@ -131,7 +251,8 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Previous hash mismatch at sequence ${row.seq}.`,
+        reason: `Previous hash mismatch at seq ${row.seq} (chain_seq ${row.chainSeq}).`,
+        epochs,
       };
     }
 
@@ -144,6 +265,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
       targetId: row.targetId,
       payloadJson: row.payloadJson,
       createdAtIso: row.createdAt.toISOString(),
+      hashVersion: row.hashVersion,
     });
 
     if (recomputed !== row.entryHash) {
@@ -151,12 +273,83 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Entry hash mismatch at sequence ${row.seq} (row payload or metadata altered).`,
+        reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+        epochs,
       };
     }
 
     expectedPrev = row.entryHash;
-    expectedSeq += 1;
+    expectedChainSeq += 1;
+  }
+
+  // Verify against S3 Object Lock checkpoints and DB checkpoints
+  const bySeq = new Map(rows.map((r) => [r.seq, r]));
+  const bucket = process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints";
+  const s3Result = await listAndReadAuditCheckpoints(bucket);
+  const dbCheckpoints = await db.select().from(auditCheckpoints);
+
+  if (s3Result.error && dbCheckpoints.some((c) => c.storageStatus === "locked_s3")) {
+    return {
+      valid: false,
+      totalEntries: rows.length,
+      brokenAtSeq: null,
+      reason: `Cannot read S3 audit checkpoints: ${s3Result.error}`,
+      epochs,
+    };
+  }
+
+  for (const cp of s3Result.checkpoints) {
+    const material = `${cp.seqFrom}:${cp.seqTo}:${cp.headHash}`;
+    if (hmacSha256Hex(material) !== cp.hmacSignature) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Invalid HMAC signature on S3 checkpoint ${cp.key}.`,
+        epochs,
+      };
+    }
+    const rowAtHead = bySeq.get(cp.seqTo);
+    if (!rowAtHead) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain is shorter than published S3 checkpoint (missing seq ${cp.seqTo}).`,
+        epochs,
+      };
+    }
+    if (rowAtHead.entryHash !== cp.headHash) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain differs from published S3 checkpoint at seq ${cp.seqTo}.`,
+        epochs,
+      };
+    }
+  }
+
+  for (const cp of dbCheckpoints) {
+    const rowAtHead = bySeq.get(cp.seqTo);
+    if (!rowAtHead) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain is shorter than recorded checkpoint (missing seq ${cp.seqTo}).`,
+        epochs,
+      };
+    }
+    if (rowAtHead.entryHash !== cp.headHash) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: cp.seqTo,
+        reason: `Audit chain differs from recorded checkpoint at seq ${cp.seqTo}.`,
+        epochs,
+      };
+    }
   }
 
   return {
@@ -164,12 +357,12 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     totalEntries: rows.length,
     brokenAtSeq: null,
     reason: null,
+    epochs,
   };
 }
 
 /**
- * Publishes a signed checkpoint of the current audit chain head.
- * Uploads to RustFS Object Lock bucket when configured; always records locally.
+ * Publishes a signed checkpoint of the current audit chain head to Object Lock S3.
  */
 export async function publishAuditCheckpoint() {
   const rows = await db
@@ -187,35 +380,38 @@ export async function publishAuditCheckpoint() {
   const hmacSignature = hmacSha256Hex(material);
   const objectKey = `checkpoints/seq-${first.seq}-${last.seq}-${Date.now()}.json`;
 
-  let storageStatus = "local_only";
-  if (process.env.S3_ENDPOINT && process.env.S3_ACCESS_KEY && process.env.S3_SECRET_KEY) {
+  let storageStatus = "publish_failed";
+  let warning: string | undefined;
+
+  if (!process.env.S3_ENDPOINT || !process.env.S3_ACCESS_KEY || !process.env.S3_SECRET_KEY) {
+    warning = "S3 object storage is not configured; audit checkpoint could not be locked remotely.";
+    console.warn(`[AUDIT CHECKPOINT WARNING] ${warning}`);
+  } else {
     try {
-      const s3 = new S3Client({
-        endpoint: process.env.S3_ENDPOINT,
-        region: process.env.S3_REGION ?? "ap-southeast-1",
-        credentials: {
-          accessKeyId: process.env.S3_ACCESS_KEY,
-          secretAccessKey: process.env.S3_SECRET_KEY,
-        },
-        forcePathStyle: true,
-      });
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints",
-          Key: objectKey,
-          Body: JSON.stringify({
+      const bucket = process.env.S3_BUCKET_AUDIT ?? "ir-audit-checkpoints";
+      const retainUntil = new Date(Date.now() + 2555 * 86_400_000);
+      await putLockedEvidenceObject({
+        bucket,
+        key: objectKey,
+        body: Buffer.from(
+          JSON.stringify({
             seqFrom: first.seq,
             seqTo: last.seq,
             headHash: last.entryHash,
             hmacSignature,
             publishedAt: new Date().toISOString(),
           }),
-          ContentType: "application/json",
-        })
-      );
+          "utf-8"
+        ),
+        contentType: "application/json",
+        retainUntil,
+        legalHold: false,
+      });
       storageStatus = "locked_s3";
-    } catch {
-      storageStatus = "local_only";
+    } catch (err) {
+      warning = err instanceof Error ? err.message : "Failed to upload audit checkpoint to S3";
+      console.warn(`[AUDIT CHECKPOINT WARNING] ${warning}`);
+      storageStatus = "publish_failed";
     }
   }
 
@@ -231,5 +427,5 @@ export async function publishAuditCheckpoint() {
     })
     .returning();
 
-  return checkpoint;
+  return { ...checkpoint!, warning };
 }

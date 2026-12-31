@@ -14,20 +14,23 @@ async function runMigrations() {
   console.log("Running Drizzle migrations...");
   await migrate(db, { migrationsFolder: "./drizzle" });
 
-  // Enforce append-only privilege separation on audit_log for ir_app role
-  console.log("Enforcing append-only privileges on audit_log...");
+  // Enforce append-only and column-level privilege separation for ir_app role
+  console.log("Enforcing append-only and evidence privileges for ir_app...");
   await pool.query(`
     DO $$
     BEGIN
       IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'ir_app') THEN
         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ir_app;
         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ir_app;
-        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log FROM ir_app;
-        GRANT SELECT, INSERT ON TABLE audit_log TO ir_app;
-        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_checkpoints FROM ir_app;
-        GRANT SELECT, INSERT ON TABLE audit_checkpoints TO ir_app;
-        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE custody_events FROM ir_app;
-        GRANT SELECT, INSERT ON TABLE custody_events TO ir_app;
+
+        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, reports FROM ir_app;
+        GRANT SELECT, INSERT ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, reports TO ir_app;
+
+        REVOKE DELETE, TRUNCATE ON TABLE incidents FROM ir_app;
+
+        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE evidence_items FROM ir_app;
+        GRANT SELECT, INSERT ON TABLE evidence_items TO ir_app;
+        GRANT UPDATE (current_custodian_id, legal_hold, version) ON TABLE evidence_items TO ir_app;
       END IF;
     END
     $$;

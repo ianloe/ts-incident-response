@@ -2,6 +2,7 @@ import {
   CreateBucketCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   PutObjectLegalHoldCommand,
   S3Client,
@@ -82,12 +83,70 @@ export async function setObjectLegalHold(params: {
   );
 }
 
-export async function getEvidenceObjectBytes(bucket: string, key: string): Promise<Buffer> {
+export async function getEvidenceObjectBytes(
+  bucket: string,
+  key: string,
+  versionId?: string | null
+): Promise<Buffer> {
   const client = createS3Client();
-  const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const res = await client.send(
+    new GetObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      VersionId: versionId ?? undefined,
+    })
+  );
   if (!res.Body) {
     throw new Error(`Empty S3 body for ${key}`);
   }
   const bytes = await res.Body.transformToByteArray();
   return Buffer.from(bytes);
+}
+
+export interface StoredAuditCheckpoint {
+  key: string;
+  seqFrom: number;
+  seqTo: number;
+  headHash: string;
+  hmacSignature: string;
+  publishedAt?: string;
+}
+
+export async function listAndReadAuditCheckpoints(
+  bucket: string
+): Promise<{ checkpoints: StoredAuditCheckpoint[]; error?: string }> {
+  if (!process.env.S3_ENDPOINT || !process.env.S3_ACCESS_KEY || !process.env.S3_SECRET_KEY) {
+    return { checkpoints: [], error: "S3 storage is not configured." };
+  }
+  try {
+    const client = createS3Client();
+    await ensureObjectLockBucket(client, bucket);
+    const listed = await client.send(
+      new ListObjectsV2Command({ Bucket: bucket, Prefix: "checkpoints/" })
+    );
+    const keys = (listed.Contents ?? [])
+      .map((obj) => obj.Key)
+      .filter((k): k is string => Boolean(k));
+
+    const checkpoints: StoredAuditCheckpoint[] = [];
+    for (const key of keys) {
+      const obj = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      if (!obj.Body) continue;
+      const text = await obj.Body.transformToString("utf-8");
+      const parsed = JSON.parse(text) as Omit<StoredAuditCheckpoint, "key">;
+      if (
+        typeof parsed.seqTo === "number" &&
+        typeof parsed.headHash === "string" &&
+        typeof parsed.hmacSignature === "string"
+      ) {
+        checkpoints.push({ key, ...parsed });
+      }
+    }
+    return { checkpoints };
+  } catch (err) {
+    return {
+      checkpoints: [],
+      error: err instanceof Error ? err.message : "Failed to read audit checkpoints from S3",
+    };
+  }
 }

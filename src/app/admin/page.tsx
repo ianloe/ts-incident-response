@@ -14,6 +14,7 @@ import {
 import { UserAdminPanel } from "@/components/UserAdminPanel";
 import { LlmAdminPanel } from "@/components/LlmAdminPanel";
 import { PlaybookAndFrameworkAdminPanel } from "@/components/PlaybookAndFrameworkAdminPanel";
+import { NotificationChannelsAdminPanel } from "@/components/NotificationChannelsAdminPanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 interface MeUser {
@@ -38,6 +39,10 @@ export default function AdminPage() {
     totalEntries: number;
     reason: string | null;
   } | null>(null);
+  const [exportKey, setExportKey] = useState<{
+    publicKeyPem: string;
+    fingerprintSha256: string;
+  } | null>(null);
 
   const loadMe = useCallback(async () => {
     setLoading(true);
@@ -49,6 +54,12 @@ export default function AdminPage() {
       }
       const d = await res.json();
       setUser(d.user ?? null);
+      if (d.user?.orgRole === "administrator") {
+        const keyRes = await fetch("/api/admin/export-key", { cache: "no-store" });
+        if (keyRes.ok) {
+          setExportKey(await keyRes.json());
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -212,6 +223,7 @@ export default function AdminPage() {
 
         <UserAdminPanel />
         <LlmAdminPanel />
+        <NotificationChannelsAdminPanel />
         <PlaybookAndFrameworkAdminPanel />
 
         <section
@@ -305,6 +317,23 @@ export default function AdminPage() {
               </div>
             )}
           </div>
+
+          {exportKey && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 lg:col-span-2">
+              <h2 className="mb-1 text-sm font-semibold text-slate-200">
+                Evidence Export Bundle Signing Key (Ed25519)
+              </h2>
+              <p className="mb-2 text-xs text-slate-400">
+                Compare this SHA-256 fingerprint with the fingerprint printed by verify-bundle.py before trusting an exported evidence bundle.
+              </p>
+              <p className="mb-2 break-all font-mono text-xs text-amber-300">
+                Fingerprint (SHA-256): {exportKey.fingerprintSha256}
+              </p>
+              <pre className="overflow-x-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
+                {exportKey.publicKeyPem}
+              </pre>
+            </div>
+          )}
         </section>
       </main>
     </div>

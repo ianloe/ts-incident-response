@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { frameworks, incidentMemberships, incidents } from "@/db/schema";
 import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
+import { isTlpBlockedForRole } from "@/lib/rbac";
 import { appendAuditLog } from "@/lib/audit";
 
 const createIncidentSchema = z.object({
@@ -52,7 +53,9 @@ export async function GET() {
 
   return NextResponse.json({
     serverTimeUtc: now.toISOString(),
-    incidents: rows.map((r) => ({ ...r.incident, myRole: r.role })),
+    incidents: rows
+      .filter((r) => !isTlpBlockedForRole(r.role, r.incident.tlpLevel))
+      .map((r) => ({ ...r.incident, myRole: r.role })),
   });
 }
 

@@ -18,7 +18,7 @@ export async function GET(
   }
 
   const { id } = await context.params;
-  const authz = await requireIncidentCapability(user.id, id, "audit:verify");
+  const authz = await requireIncidentCapability(user.id, id, "evidence:export");
   if ("error" in authz) {
     return NextResponse.json(
       { error: authz.error === "not_found" ? "Not found" : "Forbidden" },

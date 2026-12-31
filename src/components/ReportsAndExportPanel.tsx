@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Archive, CheckCircle2, FileText } from "lucide-react";
+import { Archive, CheckCircle2, Download, FileText } from "lucide-react";
 
 interface ReportRow {
   id: string;
@@ -10,6 +10,7 @@ interface ReportRow {
   isRedacted: boolean;
   status: string;
   sha256: string;
+  draftReportId: string | null;
   createdAt: string;
 }
 
@@ -23,6 +24,8 @@ export function ReportsAndExportPanel({
   const [reports, setReports] = useState<ReportRow[]>([]);
   const [reportType, setReportType] = useState("full_technical");
   const [redacted, setRedacted] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/incidents/${incidentId}/reports`);
@@ -33,17 +36,53 @@ export function ReportsAndExportPanel({
     load();
   }, [load]);
 
+  async function handleGenerate() {
+    setErr(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/incidents/${incidentId}/reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate",
+          reportType,
+          isRedacted: redacted,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error ?? "Failed to generate report.");
+        return;
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleApprove(reportId: string) {
+    setErr(null);
     const res = await fetch(`/api/incidents/${incidentId}/reports`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reportId }),
+      body: JSON.stringify({ action: "approve", reportId }),
     });
-    if (res.ok) await load();
+    const d = await res.json();
+    if (!res.ok) {
+      setErr(d.error ?? "Approval failed.");
+      return;
+    }
+    await load();
   }
 
   return (
     <div className="space-y-3 text-xs">
+      {err && (
+        <div role="alert" className="rounded border border-red-500/50 bg-red-950/60 p-2 text-red-200">
+          {err}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-3">
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -65,14 +104,17 @@ export function ReportsAndExportPanel({
             />
             <span>Redacted variant</span>
           </label>
-          <a
-            href={`/api/incidents/${incidentId}/reports?reportType=${reportType}&redacted=${redacted}`}
-            onClick={() => setTimeout(load, 1000)}
-            className="inline-flex items-center gap-1.5 rounded bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
-          >
-            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Generate A4 PDF</span>
-          </a>
+          {canEdit && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleGenerate}
+              className="inline-flex items-center gap-1.5 rounded bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{busy ? "Generating..." : "Generate Draft A4 PDF"}</span>
+            </button>
+          )}
         </div>
 
         <a
@@ -105,20 +147,29 @@ export function ReportsAndExportPanel({
                 )}
                 <p className="font-mono text-[10px] text-slate-400">SHA-256: {r.sha256}</p>
               </div>
-              {r.status === "draft" && canEdit ? (
-                <button
-                  type="button"
-                  onClick={() => handleApprove(r.id)}
-                  className="rounded border border-emerald-500/60 bg-emerald-950/60 px-2.5 py-1 text-emerald-200 hover:bg-emerald-900"
+              <div className="flex items-center gap-2">
+                <a
+                  href={`/api/incidents/${incidentId}/reports?reportId=${r.id}`}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
                 >
-                  Approve &amp; sign off
-                </button>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Approved</span>
-                </span>
-              )}
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download</span>
+                </a>
+                {r.status === "draft" && canEdit ? (
+                  <button
+                    type="button"
+                    onClick={() => handleApprove(r.id)}
+                    className="rounded border border-emerald-500/60 bg-emerald-950/60 px-2.5 py-1 text-emerald-200 hover:bg-emerald-900"
+                  >
+                    Approve &amp; sign off
+                  </button>
+                ) : r.status === "approved" ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Approved</span>
+                  </span>
+                ) : null}
+              </div>
             </div>
           ))}
         </div>

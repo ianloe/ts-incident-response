@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Upload,
 } from "lucide-react";
+import { enqueueOfflineAction } from "@/lib/offline-store";
 
 interface EvidenceItem {
   id: string;
@@ -45,6 +46,16 @@ interface CustodyEvent {
   occurredAt: string;
 }
 
+interface TransferRequest {
+  id: string;
+  evidenceId: string;
+  fromUserId: string;
+  toUserId: string;
+  purpose: string;
+  status: string;
+  expiresAt: string;
+}
+
 interface IntegrityReport {
   overallValid: boolean;
   verifiedAtUtc: string;
@@ -77,6 +88,7 @@ export function EvidencePanel({
 }) {
   const [items, setItems] = useState<EvidenceItem[]>([]);
   const [custody, setCustody] = useState<CustodyEvent[]>([]);
+  const [transferRequests, setTransferRequests] = useState<TransferRequest[]>([]);
   const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -93,6 +105,7 @@ export function EvidencePanel({
   const [howCollected, setHowCollected] = useState("");
   const [toolUsed, setToolUsed] = useState("");
   const [legalHold, setLegalHold] = useState(false);
+  const [retentionDays, setRetentionDays] = useState(2555);
   const [file, setFile] = useState<File | null>(null);
   const [clientHash, setClientHash] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -105,6 +118,7 @@ export function EvidencePanel({
       const data = await res.json();
       setItems(data.items ?? []);
       setCustody(data.custody ?? []);
+      setTransferRequests(data.transferRequests ?? []);
       setNotice(data.iso27037Notice ?? "");
     } finally {
       setLoading(false);
@@ -153,30 +167,79 @@ export function EvidencePanel({
         form.set("collectedAtClient", nowIso);
         form.set("clientTimezone", tz);
         form.set("sha256Client", sha);
+        form.set("retentionDays", String(retentionDays));
         form.set("legalHold", String(legalHold));
         form.set("file", file);
 
-        res = await fetch(`/api/incidents/${incidentId}/evidence`, {
-          method: "POST",
-          body: form,
-        });
+        try {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            throw new Error("offline");
+          }
+          res = await fetch(`/api/incidents/${incidentId}/evidence`, {
+            method: "POST",
+            body: form,
+          });
+        } catch {
+          const rawBytes = new Uint8Array(await file.arrayBuffer());
+          const queued = await enqueueOfflineAction({
+            url: `/api/incidents/${incidentId}/evidence`,
+            method: "POST",
+            payload: {
+              type: "digital",
+              title,
+              what,
+              sourceSystem,
+              whereLocation,
+              howCollected,
+              toolUsed,
+              clientTimezone: tz,
+              retentionDays,
+              legalHold,
+            },
+            rawBytesForHash: rawBytes,
+            fileMeta: { name: file.name, type: file.type || "application/octet-stream" },
+          });
+          setStatusMsg(
+            `Offline: evidence queued locally (${queued.sha256AtCapture.slice(0, 12)}...) at ${queued.capturedAtClient}.`
+          );
+          setShowForm(false);
+          return;
+        }
       } else {
-        res = await fetch(`/api/incidents/${incidentId}/evidence`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "physical",
-            title,
-            what,
-            sourceSystem,
-            whereLocation,
-            howCollected,
-            toolUsed,
-            collectedAtClient: nowIso,
-            clientTimezone: tz,
-            legalHold,
-          }),
-        });
+        const physicalPayload = {
+          type: "physical",
+          title,
+          what,
+          sourceSystem,
+          whereLocation,
+          howCollected,
+          toolUsed,
+          collectedAtClient: nowIso,
+          clientTimezone: tz,
+          retentionDays,
+          legalHold,
+        };
+        try {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            throw new Error("offline");
+          }
+          res = await fetch(`/api/incidents/${incidentId}/evidence`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(physicalPayload),
+          });
+        } catch {
+          const queued = await enqueueOfflineAction({
+            url: `/api/incidents/${incidentId}/evidence`,
+            method: "POST",
+            payload: physicalPayload,
+          });
+          setStatusMsg(
+            `Offline: physical evidence queued locally at ${queued.capturedAtClient}.`
+          );
+          setShowForm(false);
+          return;
+        }
       }
 
       const data = await res.json();
@@ -376,15 +439,34 @@ export function EvidencePanel({
             </div>
           )}
 
-          <label className="flex items-center gap-2 text-slate-300">
-            <input
-              type="checkbox"
-              checked={legalHold}
-              onChange={(e) => setLegalHold(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-600 bg-slate-900"
-            />
-            <span>Place under Legal Hold immediately</span>
-          </label>
+          <div className="grid gap-2 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-slate-300">Object Lock retention (1 to 3650 days)</label>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={retentionDays}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.min(3650, Math.round(Number(e.target.value) || 1)));
+                  setRetentionDays(val);
+                }}
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+              />
+              <p className="mt-1 text-[11px] text-amber-300">
+                Lock expiry: {new Date(Date.now() + retentionDays * 86_400_000).toISOString().slice(0, 10)} (cannot be shortened once locked)
+              </p>
+            </div>
+            <label className="flex items-center gap-2 self-center text-slate-300">
+              <input
+                type="checkbox"
+                checked={legalHold}
+                onChange={(e) => setLegalHold(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900"
+              />
+              <span>Place under Legal Hold immediately</span>
+            </label>
+          </div>
 
           <button
             type="submit"
@@ -444,13 +526,39 @@ export function EvidencePanel({
 
                 <div className="flex flex-wrap gap-2">
                   {item.type === "digital" && (
-                    <a
-                      href={`/api/evidence/${item.id}/download`}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const purpose = window.prompt(
+                          "State purpose for downloading this evidence:",
+                          "Forensic inspection"
+                        );
+                        if (!purpose || purpose.trim().length < 3) return;
+                        const res = await fetch(`/api/evidence/${item.id}/download`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ purpose: purpose.trim() }),
+                        });
+                        if (!res.ok) {
+                          const d = await res.json().catch(() => ({}));
+                          alert(d.error ?? "Download failed.");
+                          return;
+                        }
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${item.tagNumber}.bin`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                      }}
                       className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Download</span>
-                    </a>
+                    </button>
                   )}
                   <a
                     href={`/api/evidence/${item.id}/qr`}
@@ -465,6 +573,82 @@ export function EvidencePanel({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {transferRequests.filter((tr) => tr.status === "pending").length > 0 && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 space-y-2 text-xs">
+          <h5 className="font-semibold text-amber-200">Pending Custody Transfer Requests</h5>
+          {transferRequests
+            .filter((tr) => tr.status === "pending")
+            .map((tr) => (
+              <div
+                key={tr.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 p-2"
+              >
+                <div>
+                  <p className="text-slate-200">{tr.purpose}</p>
+                  <p className="text-[11px] text-slate-400">
+                    Expires: {new Date(tr.expiresAt).toLocaleString("en-GB")}
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pw = window.prompt("Enter your password to accept custody:");
+                      if (!pw) return;
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          stage: "accept",
+                          purpose: tr.purpose,
+                          password: pw,
+                        }),
+                      });
+                      const d = await res.json();
+                      if (!res.ok) setError(d.error ?? "Accept failed.");
+                      else setStatusMsg("Custody transfer accepted.");
+                      await loadEvidence();
+                    }}
+                    className="rounded bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ stage: "reject" }),
+                      });
+                      if (!res.ok) setError((await res.json()).error ?? "Reject failed.");
+                      await loadEvidence();
+                    }}
+                    className="rounded border border-slate-700 px-2.5 py-1 text-slate-300"
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ stage: "cancel" }),
+                      });
+                      if (!res.ok) setError((await res.json()).error ?? "Cancel failed.");
+                      await loadEvidence();
+                    }}
+                    className="rounded border border-red-500/50 px-2.5 py-1 text-red-200"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ))}
         </div>
       )}
 

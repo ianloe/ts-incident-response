@@ -12,6 +12,7 @@ import {
   index,
   pgEnum,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // --- Enums ---
 
@@ -67,6 +68,7 @@ export const users = pgTable(
     oidcSubject: text("oidc_subject"),
     oidcIssuer: text("oidc_issuer"),
     totpEnabled: boolean("totp_enabled").notNull().default(false),
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
     isActive: boolean("is_active").notNull().default(true),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -101,10 +103,27 @@ export const totpSecrets = pgTable("totp_secrets", {
   userId: uuid("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
-  encryptedSecret: text("encrypted_secret").notNull(),
+  encryptedSecret: text("encrypted_secret"),
+  pendingEncryptedSecret: text("pending_encrypted_secret"),
+  lastUsedCodeHash: text("last_used_code_hash"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   verifiedAt: timestamp("verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const recoveryCodes = pgTable(
+  "recovery_codes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("recovery_codes_user_idx").on(table.userId)]
+);
 
 export const authChallenges = pgTable("auth_challenges", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -137,6 +156,14 @@ export const sessions = pgTable(
     index("sessions_user_idx").on(table.userId),
   ]
 );
+
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  attempts: integer("attempts").notNull().default(0),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  windowResetAt: timestamp("window_reset_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 // --- Frameworks & Incidents (Offline-ready concurrency & timestamps) ---
 
@@ -207,7 +234,7 @@ export const incidentTimestampCorrections = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     fieldName: text("field_name").notNull(),
     oldValue: timestamp("old_value", { withTimezone: true }),
     newValue: timestamp("new_value", { withTimezone: true }).notNull(),
@@ -226,7 +253,7 @@ export const incidentMemberships = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -243,12 +270,40 @@ export const incidentMemberships = pgTable(
   ]
 );
 
+export const memberRoleApprovals = pgTable(
+  "member_role_approvals",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "restrict" }),
+    targetUserId: uuid("target_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    requestedRole: orgRoleEnum("requested_role").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    requestedBy: uuid("requested_by")
+      .notNull()
+      .references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("member_role_approvals_incident_idx").on(table.incidentId, table.status),
+  ]
+);
+
 // --- Append-only Hash-Chained Audit Log ---
 
 export const auditLog = pgTable(
   "audit_log",
   {
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
+    chainSeq: bigint("chain_seq", { mode: "number" }).notNull().default(0),
+    epoch: integer("epoch").notNull().default(1),
+    hashVersion: integer("hash_version").notNull().default(1),
     id: uuid("id").defaultRandom().notNull(),
     incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "restrict" }),
     actorId: uuid("actor_id").references(() => users.id, { onDelete: "restrict" }),
@@ -262,6 +317,9 @@ export const auditLog = pgTable(
   },
   (table) => [
     uniqueIndex("audit_log_entry_hash_idx").on(table.entryHash),
+    uniqueIndex("audit_log_prev_hash_idx")
+      .on(table.prevHash)
+      .where(sql`${table.chainSeq} > 0`),
     index("audit_log_incident_idx").on(table.incidentId),
   ]
 );
@@ -367,6 +425,7 @@ export const evidenceDerivedObjects = pgTable(
     kind: text("kind").notNull(), // preview | redacted | annotation
     description: text("description").notNull().default(""),
     objectKey: text("object_key").notNull(),
+    objectVersionId: text("object_version_id"),
     mimeType: text("mime_type").notNull(),
     byteSize: bigint("byte_size", { mode: "number" }).notNull(),
     sha256: text("sha256").notNull(),
@@ -396,6 +455,28 @@ export const custodyEvents = pgTable(
     occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index("custody_evidence_idx").on(table.evidenceId)]
+);
+
+export const custodyTransferRequests = pgTable(
+  "custody_transfer_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    evidenceId: uuid("evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    fromUserId: uuid("from_user_id")
+      .notNull()
+      .references(() => users.id),
+    toUserId: uuid("to_user_id")
+      .notNull()
+      .references(() => users.id),
+    purpose: text("purpose").notNull(),
+    status: text("status").notNull().default("pending"), // pending | accepted | rejected | cancelled | expired
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("custody_transfer_evidence_idx").on(table.evidenceId)]
 );
 
 export const evidenceDisposalRequests = pgTable(
@@ -464,7 +545,7 @@ export const playbookRuns = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     playbookId: uuid("playbook_id")
       .notNull()
       .references(() => playbooks.id),
@@ -505,7 +586,7 @@ export const timelineEntries = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     source: text("source").notNull().default("manual"), // system | manual
     category: text("category").notNull().default("observation"),
     summary: text("summary").notNull(),
@@ -524,7 +605,7 @@ export const decisions = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     decision: text("decision").notNull(),
     rationale: text("rationale").notNull(),
     knownAtTheTime: text("known_at_the_time").notNull(),
@@ -542,7 +623,7 @@ export const tasks = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
     assigneeId: uuid("assignee_id").references(() => users.id),
@@ -564,7 +645,7 @@ export const chatMessages = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     authorId: uuid("author_id")
       .notNull()
       .references(() => users.id),
@@ -582,7 +663,7 @@ export const iocs = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     type: text("type").notNull(), // ipv4 | domain | url | sha256 | email | account
     value: text("value").notNull(),
     defangedValue: text("defanged_value").notNull(),
@@ -603,7 +684,7 @@ export const affectedAssets = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     assetName: text("asset_name").notNull(),
     assetType: text("asset_type").notNull(), // host | account | cloud_tenant | application | device
     containmentStatus: text("containment_status").notNull().default("identified"), // identified | isolating | contained | eradicated | recovered
@@ -654,7 +735,7 @@ export const regulatoryClocks = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     templateId: uuid("template_id").references(() => regulatoryTemplates.id),
     title: text("title").notNull(),
     triggerEvent: text("trigger_event").notNull(),
@@ -751,7 +832,7 @@ export const aiInteractionLogs = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id),
@@ -778,12 +859,16 @@ export const reports = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     reportType: text("report_type").notNull(), // executive_summary | full_technical | chain_of_custody | regulator_notification | post_incident_review
     version: integer("version").notNull().default(1),
     isRedacted: boolean("is_redacted").notNull().default(false),
     status: text("status").notNull().default("draft"), // draft | approved
     sha256: text("sha256").notNull(),
+    objectKey: text("object_key"),
+    objectVersionId: text("object_version_id"),
+    draftReportId: uuid("draft_report_id"),
+    snapshotJson: jsonb("snapshot_json").$type<Record<string, unknown>>(),
     generatedBy: uuid("generated_by")
       .notNull()
       .references(() => users.id),
@@ -800,7 +885,7 @@ export const postIncidentReviews = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     incidentId: uuid("incident_id")
       .notNull()
-      .references(() => incidents.id, { onDelete: "cascade" }),
+      .references(() => incidents.id, { onDelete: "restrict" }),
     rootCause: text("root_cause").notNull().default(""),
     lessonsLearned: text("lessons_learned").notNull().default(""),
     recommendations: text("recommendations").notNull().default(""),
