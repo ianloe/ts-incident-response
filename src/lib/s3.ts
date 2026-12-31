@@ -121,12 +121,21 @@ export async function listAndReadAuditCheckpoints(
   try {
     const client = createS3Client();
     await ensureObjectLockBucket(client, bucket);
-    const listed = await client.send(
-      new ListObjectsV2Command({ Bucket: bucket, Prefix: "checkpoints/" })
-    );
-    const keys = (listed.Contents ?? [])
-      .map((obj) => obj.Key)
-      .filter((k): k is string => Boolean(k));
+    const keys: string[] = [];
+    let continuationToken: string | undefined;
+    do {
+      const listed = await client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: "checkpoints/",
+          ContinuationToken: continuationToken,
+        })
+      );
+      for (const obj of listed.Contents ?? []) {
+        if (obj.Key) keys.push(obj.Key);
+      }
+      continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
+    } while (continuationToken);
 
     const checkpoints: StoredAuditCheckpoint[] = [];
     for (const key of keys) {
