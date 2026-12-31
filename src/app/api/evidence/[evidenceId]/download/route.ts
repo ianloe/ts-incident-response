@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { custodyEvents, evidenceItems } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { custodyEvents, evidenceItems, evidenceScanResults } from "@/db/schema";
+import { desc, eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { isTlpBlockedForRole, requireIncidentCapability } from "@/lib/rbac";
 import { getEvidenceObjectBytes } from "@/lib/s3";
@@ -64,12 +64,20 @@ export async function POST(
     );
   }
 
-  if (item.scanStatus !== "clean") {
+  const [latestScan] = await db
+    .select({ scanStatus: evidenceScanResults.scanStatus })
+    .from(evidenceScanResults)
+    .where(eq(evidenceScanResults.evidenceId, item.id))
+    .orderBy(desc(evidenceScanResults.scannedAt))
+    .limit(1);
+
+  const effectiveScanStatus = latestScan?.scanStatus ?? item.scanStatus;
+  if (effectiveScanStatus !== "clean") {
     return NextResponse.json(
       {
         error:
           "Evidence file is quarantined pending malware scan and cannot be downloaded.",
-        scanStatus: item.scanStatus,
+        scanStatus: effectiveScanStatus,
       },
       { status: 423 }
     );

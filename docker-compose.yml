@@ -44,6 +44,8 @@ services:
     image: clamav/clamav:1.4
     container_name: ir-command-clamav
     restart: unless-stopped
+    environment:
+      CLAMD_CONF_StreamMaxLength: "104857600"
     ports:
       - "127.0.0.1:3310:3310"
     volumes:
@@ -99,6 +101,7 @@ services:
       S3_BUCKET_AUDIT: ${S3_BUCKET_AUDIT:-ir-audit-checkpoints}
       CLAMD_HOST: "clamav"
       CLAMD_PORT: "3310"
+      MAX_EVIDENCE_UPLOAD_BYTES: "104857600"
     depends_on:
       postgres:
         condition: service_healthy

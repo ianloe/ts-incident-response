@@ -437,6 +437,25 @@ export const evidenceDerivedObjects = pgTable(
   (table) => [index("derived_parent_idx").on(table.parentEvidenceId)]
 );
 
+export const evidenceScanResults = pgTable(
+  "evidence_scan_results",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    evidenceId: uuid("evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    scanStatus: scanStatusEnum("scan_status").notNull(),
+    detail: text("detail").notNull().default(""),
+    scannedBy: uuid("scanned_by")
+      .notNull()
+      .references(() => users.id),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("evidence_scan_results_evidence_idx").on(table.evidenceId, table.scannedAt),
+  ]
+);
+
 export const custodyEvents = pgTable(
   "custody_events",
   {
