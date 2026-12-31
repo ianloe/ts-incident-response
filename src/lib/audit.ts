@@ -205,18 +205,6 @@ export function verifyAuditRows(
     const row = rows[i]!;
     if (row.action === "audit.new_chain_epoch") {
       const payload = row.payloadJson ?? {};
-      const sigMaterial = `${row.epoch}:${row.chainSeq}:${String(payload.breakDescription ?? "")}`;
-      const expectedSig = hmacSha256Hex(sigMaterial);
-      if (payload.epochSignature !== expectedSig) {
-        return {
-          valid: false,
-          totalEntries: rows.length,
-          brokenAtSeq: row.seq,
-          reason: `Invalid epoch signature at seq ${row.seq}.`,
-          legacyForks,
-          epochs,
-        };
-      }
       epochs.push({
         epoch: row.epoch,
         seq: row.seq,
@@ -227,10 +215,31 @@ export function verifyAuditRows(
     }
   }
 
-  // Verify entry hashes for ALL rows (including legacy chain_seq = 0 and pre-epoch rows)
+  if (latestEpochIndex >= 0) {
+    const latestEpoch = rows[latestEpochIndex]!;
+    const payload = latestEpoch.payloadJson ?? {};
+    const sigMaterial = `${latestEpoch.epoch}:${latestEpoch.chainSeq}:${String(payload.breakDescription ?? "")}`;
+    const expectedSig = hmacSha256Hex(sigMaterial);
+    if (payload.epochSignature !== expectedSig) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: latestEpoch.seq,
+        reason: `Invalid epoch signature at seq ${latestEpoch.seq}.`,
+        legacyForks,
+        epochs,
+      };
+    }
+  }
+
+  // Verify entry hashes for ALL rows (including legacy chain_seq = 0).
+  // Discrepancies prior to a signed new_chain_epoch are recorded in legacyForks;
+  // any mismatch in the active epoch (or when no epoch exists) fails verification.
   let legacyPrev = GENESIS_HASH;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
+    const isPreEpoch = latestEpochIndex >= 0 && i < latestEpochIndex;
+
     if (row.action !== "audit.new_chain_epoch") {
       const recomputed = computeAuditEntryHash({
         prevHash: row.prevHash,
@@ -245,14 +254,22 @@ export function verifyAuditRows(
       });
 
       if (recomputed !== row.entryHash) {
-        return {
-          valid: false,
-          totalEntries: rows.length,
-          brokenAtSeq: row.seq,
-          reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
-          legacyForks,
-          epochs,
-        };
+        if (isPreEpoch) {
+          legacyForks.push({
+            seq: row.seq,
+            expectedPrev: recomputed,
+            actualPrev: row.entryHash,
+          });
+        } else {
+          return {
+            valid: false,
+            totalEntries: rows.length,
+            brokenAtSeq: row.seq,
+            reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+            legacyForks,
+            epochs,
+          };
+        }
       }
     }
 
