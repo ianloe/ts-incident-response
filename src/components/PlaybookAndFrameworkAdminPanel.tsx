@@ -81,17 +81,21 @@ export function PlaybookAndFrameworkAdminPanel() {
   const [err, setErr] = useState<string | null>(null);
 
   // Visual Playbook editor state
+  const [pbMode, setPbMode] = useState<"visual" | "json">("visual");
   const [pbSlug, setPbSlug] = useState("");
   const [pbTitle, setPbTitle] = useState("");
   const [pbType, setPbType] = useState("");
   const [pbDesc, setPbDesc] = useState("");
   const [pbSteps, setPbSteps] = useState<PlaybookStepDef[]>([]);
+  const [pbJsonText, setPbJsonText] = useState("[]");
 
   // Visual Framework editor state
+  const [fwMode, setFwMode] = useState<"visual" | "json">("visual");
   const [fwCode, setFwCode] = useState("");
   const [fwName, setFwName] = useState("");
   const [fwDesc, setFwDesc] = useState("");
   const [fwPhases, setFwPhases] = useState<FrameworkPhaseDef[]>([]);
+  const [fwJsonText, setFwJsonText] = useState("[]");
   const [fwDefault, setFwDefault] = useState(false);
 
   const selectPlaybook = useCallback((pb: PlaybookRow) => {
@@ -100,6 +104,7 @@ export function PlaybookAndFrameworkAdminPanel() {
     setPbType(pb.incidentType);
     setPbDesc(pb.description);
     setPbSteps(pb.stepsJson ?? []);
+    setPbJsonText(JSON.stringify(pb.stepsJson ?? [], null, 2));
   }, []);
 
   const selectFramework = useCallback((fw: FrameworkRow) => {
@@ -107,6 +112,7 @@ export function PlaybookAndFrameworkAdminPanel() {
     setFwName(fw.name);
     setFwDesc(fw.description);
     setFwPhases(fw.phasesJson ?? []);
+    setFwJsonText(JSON.stringify(fw.phasesJson ?? [], null, 2));
     setFwDefault(fw.isDefault);
   }, []);
 
@@ -225,10 +231,51 @@ export function PlaybookAndFrameworkAdminPanel() {
     });
   }
 
+  function togglePbMode(nextMode: "visual" | "json") {
+    setErr(null);
+    if (nextMode === "json") {
+      setPbJsonText(JSON.stringify(pbSteps, null, 2));
+      setPbMode("json");
+    } else {
+      try {
+        const parsed = JSON.parse(pbJsonText) as PlaybookStepDef[];
+        setPbSteps(parsed);
+        setPbMode("visual");
+      } catch {
+        setErr("Fix invalid Playbook JSON before switching to Plain English view.");
+      }
+    }
+  }
+
+  function toggleFwMode(nextMode: "visual" | "json") {
+    setErr(null);
+    if (nextMode === "json") {
+      setFwJsonText(JSON.stringify(fwPhases, null, 2));
+      setFwMode("json");
+    } else {
+      try {
+        const parsed = JSON.parse(fwJsonText) as FrameworkPhaseDef[];
+        setFwPhases(parsed);
+        setFwMode("visual");
+      } catch {
+        setErr("Fix invalid Framework JSON before switching to Plain English view.");
+      }
+    }
+  }
+
   async function handlePublishPlaybook(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
     setMsg(null);
+    let stepsToSave = pbSteps;
+    if (pbMode === "json") {
+      try {
+        stepsToSave = JSON.parse(pbJsonText) as PlaybookStepDef[];
+      } catch {
+        setErr("Playbook JSON is invalid.");
+        return;
+      }
+    }
     const res = await fetch("/api/playbooks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -237,7 +284,7 @@ export function PlaybookAndFrameworkAdminPanel() {
         title: pbTitle.trim(),
         incidentType: pbType.trim(),
         description: pbDesc.trim(),
-        stepsJson: pbSteps,
+        stepsJson: stepsToSave,
       }),
     });
     const d = await res.json();
@@ -255,7 +302,16 @@ export function PlaybookAndFrameworkAdminPanel() {
     e.preventDefault();
     setErr(null);
     setMsg(null);
-    const ordered = fwPhases.map((p, i) => ({ ...p, order: i + 1 }));
+    let sourcePhases = fwPhases;
+    if (fwMode === "json") {
+      try {
+        sourcePhases = JSON.parse(fwJsonText) as FrameworkPhaseDef[];
+      } catch {
+        setErr("Framework JSON is invalid.");
+        return;
+      }
+    }
+    const ordered = sourcePhases.map((p, i) => ({ ...p, order: i + 1 }));
     const res = await fetch("/api/frameworks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -377,20 +433,56 @@ export function PlaybookAndFrameworkAdminPanel() {
             </div>
 
             <div className="space-y-2 border-t border-slate-800 pt-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-200">
                   Response Steps ({pbSteps.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={addStep}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Add step</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded border border-slate-700 bg-slate-950 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => togglePbMode("visual")}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        pbMode === "visual"
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-300 hover:text-slate-100"
+                      }`}
+                    >
+                      Plain English
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => togglePbMode("json")}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        pbMode === "json"
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-300 hover:text-slate-100"
+                      }`}
+                    >
+                      JSON
+                    </button>
+                  </div>
+                  {pbMode === "visual" && (
+                    <button
+                      type="button"
+                      onClick={addStep}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add step</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
+              {pbMode === "json" ? (
+                <textarea
+                  rows={12}
+                  value={pbJsonText}
+                  onChange={(e) => setPbJsonText(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-100"
+                />
+              ) : (
               <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
                 {pbSteps.map((step, sIdx) => (
                   <div
@@ -563,6 +655,7 @@ export function PlaybookAndFrameworkAdminPanel() {
                   </div>
                 ))}
               </div>
+              )}
             </div>
 
             <button
@@ -650,20 +743,56 @@ export function PlaybookAndFrameworkAdminPanel() {
             </div>
 
             <div className="space-y-2 border-t border-slate-800 pt-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-200">
                   Phases &amp; Canonical Mapping ({fwPhases.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={addFrameworkPhase}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Add phase</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded border border-slate-700 bg-slate-950 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleFwMode("visual")}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        fwMode === "visual"
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-300 hover:text-slate-100"
+                      }`}
+                    >
+                      Plain English
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleFwMode("json")}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        fwMode === "json"
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-300 hover:text-slate-100"
+                      }`}
+                    >
+                      JSON
+                    </button>
+                  </div>
+                  {fwMode === "visual" && (
+                    <button
+                      type="button"
+                      onClick={addFrameworkPhase}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add phase</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
+              {fwMode === "json" ? (
+                <textarea
+                  rows={10}
+                  value={fwJsonText}
+                  onChange={(e) => setFwJsonText(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-100"
+                />
+              ) : (
               <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
                 {fwPhases.map((phase, pIdx) => (
                   <div
@@ -746,6 +875,7 @@ export function PlaybookAndFrameworkAdminPanel() {
                   </div>
                 ))}
               </div>
+              )}
             </div>
 
             <label className="flex items-center gap-2 text-slate-300">
