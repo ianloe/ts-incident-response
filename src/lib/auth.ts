@@ -143,11 +143,23 @@ export async function verifyCsrfOrigin(): Promise<boolean> {
   const hdrs = await headers();
   const origin = hdrs.get("origin");
   const host = hdrs.get("host");
+  const forwardedHost = hdrs.get("x-forwarded-host");
   if (!origin) return true; // Non-browser clients without Origin header
-  if (!host) return false;
   try {
     const parsed = new URL(origin);
-    return parsed.host === host;
+    if (host && parsed.host === host) return true;
+    if (
+      Number(process.env.TRUSTED_PROXY_COUNT ?? "0") > 0 &&
+      forwardedHost &&
+      parsed.host === forwardedHost.split(",")[0]!.trim()
+    ) {
+      return true;
+    }
+    if (process.env.APP_URL) {
+      const appUrl = new URL(process.env.APP_URL);
+      if (parsed.host === appUrl.host) return true;
+    }
+    return false;
   } catch {
     return false;
   }
