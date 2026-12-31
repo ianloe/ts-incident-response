@@ -86,6 +86,7 @@ services:
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-IR Command}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-http://localhost:3000}
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-0}
       DATABASE_URL: "postgres://ir_app:${IR_APP_DB_PASSWORD:?IR_APP_DB_PASSWORD is required}@postgres:5432/ir_command"
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
       AUDIT_SIGNING_SECRET: ${AUDIT_SIGNING_SECRET:?AUDIT_SIGNING_SECRET is required}

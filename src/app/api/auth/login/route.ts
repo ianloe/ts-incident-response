@@ -9,7 +9,7 @@ import {
   verifyCsrfOrigin,
   verifyPassword,
 } from "@/lib/auth";
-import { checkRateLimitDb, extractClientIp, resetRateLimitDb } from "@/lib/rate-limit";
+import { checkIpRateLimitDb, checkRateLimitDb, extractClientIp, resetRateLimitDb } from "@/lib/rate-limit";
 import { hash } from "@node-rs/argon2";
 import { appendAuditLog } from "@/lib/audit";
 import { sha256Hex } from "@/lib/crypto";
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
   const ip = extractClientIp(req);
 
   const [ipRl, acctRl] = await Promise.all([
-    checkRateLimitDb(`login:ip:${ip}`, 15, 60_000),
+    checkIpRateLimitDb("login", ip, 15, 60_000),
     checkRateLimitDb(`login:acct:${email}`, 5, 60_000),
   ]);
   if (!ipRl.allowed || !acctRl.allowed) {
