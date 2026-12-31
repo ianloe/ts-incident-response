@@ -398,6 +398,28 @@ export const custodyEvents = pgTable(
   (table) => [index("custody_evidence_idx").on(table.evidenceId)]
 );
 
+export const custodyTransferRequests = pgTable(
+  "custody_transfer_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    evidenceId: uuid("evidence_id")
+      .notNull()
+      .references(() => evidenceItems.id, { onDelete: "restrict" }),
+    fromUserId: uuid("from_user_id")
+      .notNull()
+      .references(() => users.id),
+    toUserId: uuid("to_user_id")
+      .notNull()
+      .references(() => users.id),
+    purpose: text("purpose").notNull(),
+    status: text("status").notNull().default("pending"), // pending | accepted | rejected | cancelled | expired
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("custody_transfer_evidence_idx").on(table.evidenceId)]
+);
+
 export const evidenceDisposalRequests = pgTable(
   "evidence_disposal_requests",
   {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   custodyEvents,
+  custodyTransferRequests,
   evidenceDerivedObjects,
   evidenceDisposalRequests,
   evidenceItems,
@@ -80,11 +81,21 @@ export async function GET(
           .where(inArray(evidenceDisposalRequests.evidenceId, itemIds))
       : [];
 
+  const transferRequests =
+    itemIds.length > 0
+      ? await db
+          .select()
+          .from(custodyTransferRequests)
+          .where(inArray(custodyTransferRequests.evidenceId, itemIds))
+          .orderBy(desc(custodyTransferRequests.createdAt))
+      : [];
+
   return NextResponse.json({
     items,
     derived,
     custody,
     disposals,
+    transferRequests,
     iso27037Notice:
       "Evidence handling aligns with ISO/IEC 27037 principles. This tool supports, but does not by itself guarantee, legal admissibility.",
   });

@@ -45,6 +45,16 @@ interface CustodyEvent {
   occurredAt: string;
 }
 
+interface TransferRequest {
+  id: string;
+  evidenceId: string;
+  fromUserId: string;
+  toUserId: string;
+  purpose: string;
+  status: string;
+  expiresAt: string;
+}
+
 interface IntegrityReport {
   overallValid: boolean;
   verifiedAtUtc: string;
@@ -77,6 +87,7 @@ export function EvidencePanel({
 }) {
   const [items, setItems] = useState<EvidenceItem[]>([]);
   const [custody, setCustody] = useState<CustodyEvent[]>([]);
+  const [transferRequests, setTransferRequests] = useState<TransferRequest[]>([]);
   const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -105,6 +116,7 @@ export function EvidencePanel({
       const data = await res.json();
       setItems(data.items ?? []);
       setCustody(data.custody ?? []);
+      setTransferRequests(data.transferRequests ?? []);
       setNotice(data.iso27037Notice ?? "");
     } finally {
       setLoading(false);
@@ -465,6 +477,82 @@ export function EvidencePanel({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {transferRequests.filter((tr) => tr.status === "pending").length > 0 && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 space-y-2 text-xs">
+          <h5 className="font-semibold text-amber-200">Pending Custody Transfer Requests</h5>
+          {transferRequests
+            .filter((tr) => tr.status === "pending")
+            .map((tr) => (
+              <div
+                key={tr.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 p-2"
+              >
+                <div>
+                  <p className="text-slate-200">{tr.purpose}</p>
+                  <p className="text-[11px] text-slate-400">
+                    Expires: {new Date(tr.expiresAt).toLocaleString("en-GB")}
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pw = window.prompt("Enter your password to accept custody:");
+                      if (!pw) return;
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          stage: "accept",
+                          purpose: tr.purpose,
+                          password: pw,
+                        }),
+                      });
+                      const d = await res.json();
+                      if (!res.ok) setError(d.error ?? "Accept failed.");
+                      else setStatusMsg("Custody transfer accepted.");
+                      await loadEvidence();
+                    }}
+                    className="rounded bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ stage: "reject" }),
+                      });
+                      if (!res.ok) setError((await res.json()).error ?? "Reject failed.");
+                      await loadEvidence();
+                    }}
+                    className="rounded border border-slate-700 px-2.5 py-1 text-slate-300"
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/evidence/${tr.evidenceId}/transfer`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ stage: "cancel" }),
+                      });
+                      if (!res.ok) setError((await res.json()).error ?? "Cancel failed.");
+                      await loadEvidence();
+                    }}
+                    className="rounded border border-red-500/50 px-2.5 py-1 text-red-200"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ))}
         </div>
       )}
 
