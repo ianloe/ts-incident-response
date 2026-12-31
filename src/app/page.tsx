@@ -164,8 +164,8 @@ function ForceMfaEnrolment({ onEnrolled }: { onEnrolled: () => void }) {
       setErr(d.error ?? "Failed to start TOTP enrolment.");
       return;
     }
-    setQrCodeUrl(d.qrCodeDataUrl ?? null);
-    setSecret(d.manualKey ?? null);
+    setQrCodeUrl(d.qrDataUrl ?? d.qrCodeDataUrl ?? null);
+    setSecret(d.secret ?? d.manualKey ?? null);
   }
 
   async function verifyCode(e: React.FormEvent) {
@@ -190,10 +190,24 @@ function ForceMfaEnrolment({ onEnrolled }: { onEnrolled: () => void }) {
     onEnrolled();
   }
 
+  async function handleSignOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    onEnrolled();
+  }
+
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4">
       <div className="space-y-4 rounded-xl border border-amber-500/50 bg-slate-900 p-6 text-sm">
-        <h1 className="text-lg font-bold text-slate-100">Multi-Factor Enrolment Required</h1>
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-lg font-bold text-slate-100">Multi-Factor Enrolment Required</h1>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="text-xs text-slate-400 underline hover:text-slate-200"
+          >
+            Sign out
+          </button>
+        </div>
         <p className="text-xs text-slate-400">
           Multi-factor authentication is mandatory. Enrol an authenticator app before accessing incidents.
         </p>
