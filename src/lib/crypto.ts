@@ -2,11 +2,25 @@ import crypto from "node:crypto";
 
 const ALGORITHM = "aes-256-gcm";
 
+const PLACEHOLDER_PATTERNS = [
+  /^REPLACE_WITH_/i,
+  /^change_me_/i,
+  /^dev-.*-do-not-use-in-prod$/i,
+  /^0123456789abcdef/i,
+  /^fedcba9876543210/i,
+  /^abcdef0123456789/i,
+  /^rustfsadmin$/i,
+];
+
+function isPlaceholderSecret(val: string): boolean {
+  return PLACEHOLDER_PATTERNS.some((re) => re.test(val.trim()));
+}
+
 function getKeyFromEnv(envVar: string, fallbackDev: string): Buffer {
   const raw = process.env[envVar];
-  if (!raw) {
+  if (!raw || (process.env.NODE_ENV === "production" && isPlaceholderSecret(raw))) {
     if (process.env.NODE_ENV === "production") {
-      throw new Error(`Missing required secret environment variable: ${envVar}`);
+      throw new Error(`Missing or placeholder secret environment variable: ${envVar}`);
     }
     return crypto.createHash("sha256").update(fallbackDev).digest();
   }
@@ -14,6 +28,23 @@ function getKeyFromEnv(envVar: string, fallbackDev: string): Buffer {
     return Buffer.from(raw, "hex");
   }
   return crypto.createHash("sha256").update(raw).digest();
+}
+
+export function assertProductionSecrets(): void {
+  if (process.env.NODE_ENV !== "production") return;
+  const required = [
+    "ENCRYPTION_KEY",
+    "AUDIT_SIGNING_SECRET",
+    "DATABASE_URL",
+    "S3_ACCESS_KEY",
+    "S3_SECRET_KEY",
+  ];
+  for (const name of required) {
+    const val = process.env[name];
+    if (!val || isPlaceholderSecret(val)) {
+      throw new Error(`Missing or placeholder secret environment variable in production: ${name}`);
+    }
+  }
 }
 
 export function sha256Hex(input: string | Buffer): string {

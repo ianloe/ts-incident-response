@@ -9,11 +9,11 @@ export async function GET() {
       service: "ir-command",
       serverTimeUtc: new Date().toISOString(),
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
         status: "degraded",
-        error: err instanceof Error ? err.message : "Database unreachable",
+        error: "Service unavailable",
       },
       { status: 503 }
     );
