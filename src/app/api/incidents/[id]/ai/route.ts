@@ -9,7 +9,7 @@ import {
   llmProviders,
   timelineEntries,
 } from "@/db/schema";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { decryptSecret, sha256Hex } from "@/lib/crypto";
@@ -231,6 +231,36 @@ export async function POST(
     return NextResponse.json(
       { error: "No model configured for this provider." },
       { status: 400 }
+    );
+  }
+
+  const startOfUtcDay = new Date();
+  startOfUtcDay.setUTCHours(0, 0, 0, 0);
+  const [usage] = await db
+    .select({
+      totalTokens: sql<number>`coalesce(sum(${aiInteractionLogs.tokensIn} + ${aiInteractionLogs.tokensOut}), 0)::int`,
+    })
+    .from(aiInteractionLogs)
+    .where(
+      and(
+        eq(aiInteractionLogs.providerId, provider.id),
+        gte(aiInteractionLogs.createdAt, startOfUtcDay)
+      )
+    );
+
+  const usedTokensToday = usage?.totalTokens ?? 0;
+  if (usedTokensToday >= provider.dailyTokenLimit) {
+    return NextResponse.json(
+      { error: "Daily token limit reached for this LLM provider." },
+      { status: 429 }
+    );
+  }
+  const estimatedSpendUsd = usedTokensToday * 0.000015;
+  const spendLimit = Number(provider.dailySpendLimitUsd);
+  if (Number.isFinite(spendLimit) && estimatedSpendUsd >= spendLimit) {
+    return NextResponse.json(
+      { error: "Daily spend limit reached for this LLM provider." },
+      { status: 429 }
     );
   }
 

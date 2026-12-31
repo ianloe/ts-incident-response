@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { validateOutboundUrl } from "./ssrf";
+import { pinnedFetch, validateOutboundUrl } from "./ssrf";
 import { sanitiseAiOutputText } from "./ai-redact";
 
 export interface LlmPreset {
@@ -92,15 +92,19 @@ export async function fetchProviderModels(params: {
   }
 
   try {
-    const res = await fetch(`${base}/models`, {
-      method: "GET",
-      headers,
-      signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
-    });
+    const res = await pinnedFetch(
+      `${base}/models`,
+      {
+        method: "GET",
+        headers,
+        timeoutMs: params.timeoutMs ?? 15_000,
+      },
+      params.allowPrivateNetwork
+    );
     if (!res.ok) {
       return { ok: false, error: `Provider returned HTTP ${res.status}` };
     }
-    const json = await res.json();
+    const json = JSON.parse(res.text);
     const list: string[] = Array.isArray(json?.data)
       ? json.data.map((m: { id?: string }) => String(m.id ?? "")).filter(Boolean)
       : Array.isArray(json?.models)
@@ -199,18 +203,22 @@ export async function invokeAdvisoryLlm(params: {
         };
 
   try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(params.timeoutMs),
-    });
+    const res = await pinnedFetch(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        timeoutMs: params.timeoutMs,
+      },
+      params.allowPrivateNetwork
+    );
 
     if (!res.ok) {
       return { ok: false, error: `LLM provider error: HTTP ${res.status}` };
     }
 
-    const json = await res.json();
+    const json = JSON.parse(res.text);
     let rawText = "";
     let tokensIn = 0;
     let tokensOut = 0;
