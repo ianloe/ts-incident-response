@@ -181,6 +181,33 @@ export function UserAdminPanel() {
                 <button
                   type="button"
                   onClick={async () => {
+                    if (!window.confirm(`Reset MFA (TOTP, passkeys, and recovery codes) for ${u.email}?`)) {
+                      return;
+                    }
+                    setErr(null);
+                    setMsg(null);
+                    const res = await fetch("/api/admin/users", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "reset_mfa",
+                        userId: u.id,
+                      }),
+                    });
+                    const d = await res.json().catch(() => ({}));
+                    if (!res.ok) setErr(d.error ?? "MFA reset failed.");
+                    else {
+                      setMsg(`MFA reset for ${u.email} (active sessions revoked).`);
+                      await loadUsers();
+                    }
+                  }}
+                  className="rounded border border-sky-500/50 bg-sky-950/30 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-950"
+                >
+                  Reset MFA
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
                     const pw = window.prompt("Enter temporary password (min 14 characters):");
                     if (!pw) return;
                     const res = await fetch("/api/admin/users", {

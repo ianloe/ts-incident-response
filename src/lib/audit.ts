@@ -232,13 +232,13 @@ export function verifyAuditRows(
     }
   }
 
-  // Verify entry hashes for ALL rows (including legacy chain_seq = 0).
-  // Discrepancies prior to a signed new_chain_epoch are recorded in legacyForks;
-  // any mismatch in the active epoch (or when no epoch exists) fails verification.
+  // Verify entry hashes for ALL rows (including legacy chain_seq = 0 and pre-epoch rows).
+  // Any row content tampering (entryHash mismatch) MUST always fail verification.
+  // Pre-epoch concurrency forks (prevHash mismatch on legacy chain_seq = 0 rows) are
+  // recorded in legacyForks and tolerated only when a signed new_chain_epoch exists.
   let legacyPrev = GENESIS_HASH;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    const isPreEpoch = latestEpochIndex >= 0 && i < latestEpochIndex;
 
     if (row.action !== "audit.new_chain_epoch") {
       const recomputed = computeAuditEntryHash({
@@ -254,22 +254,14 @@ export function verifyAuditRows(
       });
 
       if (recomputed !== row.entryHash) {
-        if (isPreEpoch) {
-          legacyForks.push({
-            seq: row.seq,
-            expectedPrev: recomputed,
-            actualPrev: row.entryHash,
-          });
-        } else {
-          return {
-            valid: false,
-            totalEntries: rows.length,
-            brokenAtSeq: row.seq,
-            reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
-            legacyForks,
-            epochs,
-          };
-        }
+        return {
+          valid: false,
+          totalEntries: rows.length,
+          brokenAtSeq: row.seq,
+          reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+          legacyForks,
+          epochs,
+        };
       }
     }
 

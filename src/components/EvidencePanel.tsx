@@ -560,6 +560,28 @@ export function EvidencePanel({
                       <span>Download</span>
                     </button>
                   )}
+                  {item.type === "digital" && item.scanStatus !== "clean" && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        setStatusMsg(null);
+                        const res = await fetch(`/api/evidence/${item.id}/rescan`, {
+                          method: "POST",
+                        });
+                        const d = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setError(d.error ?? "Rescan failed.");
+                          return;
+                        }
+                        setStatusMsg(`Rescan complete for ${item.tagNumber}: ${d.scanStatus}.`);
+                        await loadEvidence();
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-950/40 px-2.5 py-1 text-amber-200 hover:bg-amber-950"
+                    >
+                      <span>Rescan</span>
+                    </button>
+                  )}
                   <a
                     href={`/api/evidence/${item.id}/qr`}
                     target="_blank"

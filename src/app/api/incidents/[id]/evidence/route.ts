@@ -27,22 +27,30 @@ function getMaxUploadBytes(): number {
 async function readBoundedRequest(
   req: Request,
   maxBytes: number
-): Promise<{ req: Request } | { tooLarge: true }> {
+): Promise<{ req: Request } | { tooLarge: true } | { invalidBody: true }> {
   if (!req.body) return { req };
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return { tooLarge: true };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { tooLarge: true };
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
     }
+  } catch {
+    await reader.cancel().catch(() => {});
+    if (total > maxBytes) {
+      return { tooLarge: true };
+    }
+    return { invalidBody: true };
   }
   const combined = new Uint8Array(total);
   let offset = 0;
@@ -50,10 +58,13 @@ async function readBoundedRequest(
     combined.set(c, offset);
     offset += c.byteLength;
   }
+  const headers = new Headers(req.headers);
+  headers.delete("transfer-encoding");
+  headers.delete("content-length");
   return {
     req: new Request(req.url, {
       method: req.method,
-      headers: req.headers,
+      headers,
       body: combined,
     }),
   };
@@ -228,6 +239,12 @@ export async function POST(
       { status: 413 }
     );
   }
+  if ("invalidBody" in bounded) {
+    return NextResponse.json(
+      { error: "Upload stream interrupted or unreadable." },
+      { status: 400 }
+    );
+  }
   req = bounded.req;
 
   const contentType = req.headers.get("content-type") ?? "";
@@ -253,7 +270,15 @@ export async function POST(
   let clientMutationId: string | null = null;
 
   if (contentType.includes("multipart/form-data")) {
-    const form = await req.formData();
+    let form: FormData;
+    try {
+      form = await req.formData();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid multipart form data." },
+        { status: 400 }
+      );
+    }
     type = form.get("type") === "physical" ? "physical" : "digital";
     title = String(form.get("title") ?? "").trim();
     what = String(form.get("what") ?? "").trim();

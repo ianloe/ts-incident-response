@@ -144,6 +144,22 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "MFA configuration missing" }, { status: 500 });
       }
       const code = parsed.data.totpCode.trim();
+      if (!/^\d{6}$/.test(code)) {
+        await appendAuditLog({
+          actorId: user.id,
+          action: "auth.mfa_failed",
+          targetType: "user",
+          targetId: user.id,
+          payload: { method: "totp", reason: "invalid_format", ip },
+        });
+        return NextResponse.json(
+          {
+            error:
+              "Invalid authenticator code. Enter a 6-digit code, or select 'Use a one-time recovery code'.",
+          },
+          { status: 401 }
+        );
+      }
       const codeHash = sha256Hex(`${user.id}:${code}`);
       if (
         totpRow.lastUsedCodeHash === codeHash &&
@@ -153,8 +169,14 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Replayed MFA code rejected" }, { status: 401 });
       }
       const secret = decryptSecret(totpRow.encryptedSecret);
-      const result = verifySync({ token: code, secret, epochTolerance: 30 });
-      if (!result.valid) {
+      let validTotp = false;
+      try {
+        const result = verifySync({ token: code, secret, epochTolerance: 30 });
+        validTotp = result.valid;
+      } catch {
+        validTotp = false;
+      }
+      if (!validTotp) {
         await appendAuditLog({
           actorId: user.id,
           action: "auth.mfa_failed",

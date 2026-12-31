@@ -90,6 +90,18 @@ describe("Re-audit Task D: Recovery code login, TOTP clock drift, and admin MFA 
     const firstData = await first.json();
     expect(firstData.user.mfaVerified).toBe(true);
 
+    // Typing a recovery code into totpCode must return 401 with a clear message, not 500
+    const mistyped = await loginPost(
+      new Request("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: userEmail, password, totpCode: recoveryCode }),
+      })
+    );
+    expect(mistyped.status).toBe(401);
+    const mistypedData = await mistyped.json();
+    expect(mistypedData.error).toMatch(/6-digit/i);
+
     // Reusing the same recovery code must fail
     const second = await loginPost(
       new Request("http://localhost:3000/api/auth/login", {
