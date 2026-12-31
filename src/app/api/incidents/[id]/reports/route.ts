@@ -14,7 +14,7 @@ import {
 } from "@/db/schema";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
-import { requireIncidentCapability } from "@/lib/rbac";
+import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { generateA4IncidentPdf, ReportDataPayload, ReportType } from "@/lib/pdf-report";
 import { appendAuditLog } from "@/lib/audit";
 import { getEvidenceObjectBytes, putLockedEvidenceObject } from "@/lib/s3";
@@ -55,6 +55,23 @@ export async function GET(
     );
   }
 
+  const canSeeDrafts =
+    roleHasCapability(authz.effectiveRole, "report:generate") ||
+    roleHasCapability(authz.effectiveRole, "report:approve");
+
+  const canAccessReport = (r: { status: string; isRedacted: boolean }) => {
+    if (r.status !== "approved" && !canSeeDrafts) {
+      return false;
+    }
+    if (authz.effectiveRole === "external_party") {
+      return r.status === "approved" && r.isRedacted;
+    }
+    if (authz.effectiveRole === "executive") {
+      return r.status === "approved";
+    }
+    return true;
+  };
+
   const url = new URL(req.url);
   const reportId = url.searchParams.get("reportId");
   if (reportId) {
@@ -68,9 +85,27 @@ export async function GET(
       return NextResponse.json({ error: "Report not found" }, { status: 404 });
     }
 
+    if (!canAccessReport(row)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const bucket = process.env.S3_BUCKET_EVIDENCE ?? "ir-evidence";
     const bytes = await getEvidenceObjectBytes(bucket, row.objectKey);
     const suffix = row.isRedacted ? "-redacted" : "";
+
+    await appendAuditLog({
+      incidentId: id,
+      actorId: user.id,
+      action: "report.downloaded",
+      targetType: "report",
+      targetId: row.id,
+      payload: {
+        reportType: row.reportType,
+        version: row.version,
+        status: row.status,
+        isRedacted: row.isRedacted,
+      },
+    });
 
     return new NextResponse(new Uint8Array(bytes), {
       status: 200,
@@ -85,7 +120,7 @@ export async function GET(
   }
 
   // GET never creates or modifies reports; status=approved query parameter is ignored
-  const list = await db
+  const rawList = await db
     .select({
       id: reports.id,
       reportType: reports.reportType,
@@ -105,7 +140,7 @@ export async function GET(
     .orderBy(desc(reports.createdAt));
 
   return NextResponse.json(
-    { reports: list },
+    { reports: rawList.filter(canAccessReport) },
     { headers: { "Cache-Control": "no-store" } }
   );
 }
