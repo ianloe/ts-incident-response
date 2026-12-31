@@ -1,16 +1,25 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { db } from "@/db";
 import { custodyEvents, evidenceItems } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { getCurrentUser } from "@/lib/auth";
-import { requireIncidentCapability } from "@/lib/rbac";
+import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
+import { isTlpBlockedForRole, requireIncidentCapability } from "@/lib/rbac";
 import { getEvidenceObjectBytes } from "@/lib/s3";
 import { appendAuditLog } from "@/lib/audit";
 
-export async function GET(
+const downloadSchema = z.object({
+  purpose: z.string().trim().min(3).max(500),
+});
+
+export async function POST(
   req: Request,
   context: { params: Promise<{ evidenceId: string }> }
 ) {
+  if (!(await verifyCsrfOrigin())) {
+    return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
+  }
+
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
@@ -27,11 +36,24 @@ export async function GET(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const authz = await requireIncidentCapability(user.id, item.incidentId, "incident:view");
+  const authz = await requireIncidentCapability(user.id, item.incidentId, "evidence:download");
   if ("error" in authz) {
     return NextResponse.json(
       { error: authz.error === "not_found" ? "Not found" : "Forbidden" },
       { status: authz.error === "not_found" ? 404 : 403 }
+    );
+  }
+
+  if (isTlpBlockedForRole(authz.effectiveRole, item.tlpLevel)) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  const body = await req.json().catch(() => null);
+  const parsed = downloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "A stated download purpose (minimum 3 characters) is required." },
+      { status: 400 }
     );
   }
 
@@ -42,8 +64,7 @@ export async function GET(
     );
   }
 
-  const url = new URL(req.url);
-  const purpose = url.searchParams.get("purpose")?.trim() || "Evidence inspection download";
+  const purpose = parsed.data.purpose;
 
   const bucket = process.env.S3_BUCKET_EVIDENCE ?? "ir-evidence";
   const bytes = await getEvidenceObjectBytes(bucket, item.objectKey);

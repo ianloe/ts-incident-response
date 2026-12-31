@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { iocs } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
-import { requireIncidentCapability } from "@/lib/rbac";
+import { isTlpBlockedForRole, requireIncidentCapability } from "@/lib/rbac";
 import { buildIocCsv, buildStix21Bundle, defangIoc } from "@/lib/ioc";
 import { appendAuditLog } from "@/lib/audit";
 
@@ -36,11 +36,13 @@ export async function GET(
     );
   }
 
-  const rows = await db
+  const rawRows = await db
     .select()
     .from(iocs)
     .where(eq(iocs.incidentId, id))
     .orderBy(desc(iocs.createdAt));
+
+  const rows = rawRows.filter((r) => !isTlpBlockedForRole(authz.effectiveRole, r.tlpLevel));
 
   const format = new URL(req.url).searchParams.get("format");
   if (format === "csv") {

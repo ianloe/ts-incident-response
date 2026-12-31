@@ -19,10 +19,15 @@ export type IncidentCapability =
   | "incident:assign_team"
   | "incident:correct_timestamps"
   | "evidence:collect"
+  | "evidence:download"
+  | "evidence:export"
   | "evidence:custody_transfer"
   | "evidence:legal_hold"
+  | "chat:post"
+  | "contacts:view"
   | "audit:verify"
   | "ai:use"
+  | "ai:configure_incident"
   | "report:generate"
   | "report:approve";
 
@@ -32,6 +37,8 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
     "incident:edit",
     "incident:assign_team",
     "incident:correct_timestamps",
+    "chat:post",
+    "contacts:view",
     "audit:verify",
   ]),
   incident_commander: new Set([
@@ -40,8 +47,13 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
     "incident:assign_team",
     "incident:correct_timestamps",
     "evidence:collect",
+    "evidence:download",
+    "evidence:export",
+    "chat:post",
+    "contacts:view",
     "audit:verify",
     "ai:use",
+    "ai:configure_incident",
     "report:generate",
     "report:approve",
   ]),
@@ -49,13 +61,20 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
     "incident:view",
     "incident:edit",
     "evidence:collect",
+    "evidence:download",
+    "chat:post",
+    "contacts:view",
     "ai:use",
   ]),
   evidence_custodian: new Set([
     "incident:view",
     "evidence:collect",
+    "evidence:download",
+    "evidence:export",
     "evidence:custody_transfer",
     "evidence:legal_hold",
+    "chat:post",
+    "contacts:view",
     "audit:verify",
     "ai:use",
     "report:generate",
@@ -63,12 +82,18 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
   scribe: new Set([
     "incident:view",
     "incident:edit",
+    "chat:post",
+    "contacts:view",
     "ai:use",
     "report:generate",
   ]),
   legal_privacy: new Set([
     "incident:view",
+    "evidence:download",
+    "evidence:export",
     "evidence:legal_hold",
+    "chat:post",
+    "contacts:view",
     "audit:verify",
     "ai:use",
     "report:generate",
@@ -76,11 +101,20 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
   ]),
   communications: new Set([
     "incident:view",
+    "chat:post",
+    "contacts:view",
     "ai:use",
   ]),
   executive: new Set(["incident:view"]),
   external_party: new Set(["incident:view"]),
 };
+
+export function isTlpBlockedForRole(role: OrgRole, tlpLevel: string): boolean {
+  return (
+    role === "external_party" &&
+    (tlpLevel === "TLP:RED" || tlpLevel === "TLP:AMBER+STRICT")
+  );
+}
 
 export function roleHasCapability(role: OrgRole, cap: IncidentCapability): boolean {
   return ROLE_CAPABILITIES[role]?.has(cap) ?? false;
@@ -120,6 +154,10 @@ export async function getIncidentAccess(
     .limit(1);
 
   if (!row) {
+    return null;
+  }
+
+  if (isTlpBlockedForRole(row.membershipRole, row.incident.tlpLevel)) {
     return null;
   }
 

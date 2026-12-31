@@ -10,7 +10,7 @@ import {
 } from "@/db/schema";
 import { desc, eq, inArray } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
-import { requireIncidentCapability } from "@/lib/rbac";
+import { isTlpBlockedForRole, requireIncidentCapability } from "@/lib/rbac";
 import { sha256Hex } from "@/lib/crypto";
 import { appendAuditLog } from "@/lib/audit";
 import { putLockedEvidenceObject } from "@/lib/s3";
@@ -37,11 +37,13 @@ export async function GET(
     );
   }
 
-  const items = await db
+  const rawItems = await db
     .select()
     .from(evidenceItems)
     .where(eq(evidenceItems.incidentId, id))
     .orderBy(desc(evidenceItems.createdAt));
+
+  const items = rawItems.filter((i) => !isTlpBlockedForRole(authz.effectiveRole, i.tlpLevel));
 
   const itemIds = items.map((i) => i.id);
   const derived =

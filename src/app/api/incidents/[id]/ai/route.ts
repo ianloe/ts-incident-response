@@ -11,7 +11,7 @@ import {
 } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
-import { requireIncidentCapability } from "@/lib/rbac";
+import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { decryptSecret, sha256Hex } from "@/lib/crypto";
 import { redactSensitiveText } from "@/lib/ai-redact";
 import { invokeAdvisoryLlm } from "@/lib/llm-client";
@@ -29,6 +29,7 @@ const aiRequestSchema = z.object({
   ]),
   prompt: z.string().min(2).max(2000),
   redactSensitive: z.boolean().default(true),
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 const acceptSchema = z.object({
@@ -114,6 +115,29 @@ export async function POST(
     return NextResponse.json({ error: "Invalid AI request payload" }, { status: 400 });
   }
 
+  if (!parsed.data.redactSensitive) {
+    if (authz.incident.isRestricted) {
+      return NextResponse.json(
+        { error: "Restricted incidents cannot disable AI redaction." },
+        { status: 403 }
+      );
+    }
+    if (!roleHasCapability(authz.effectiveRole, "ai:configure_incident")) {
+      return NextResponse.json(
+        { error: "Forbidden: ai:configure_incident capability is required to disable redaction." },
+        { status: 403 }
+      );
+    }
+    await appendAuditLog({
+      incidentId: id,
+      actorId: user.id,
+      action: "ai.redaction_disabled",
+      targetType: "incident",
+      targetId: id,
+      payload: { featureKey: parsed.data.featureKey, mode: parsed.data.mode },
+    });
+  }
+
   const [tlRows, evRows, iocRows] = await Promise.all([
     db
       .select({ id: timelineEntries.id, summary: timelineEntries.summary, eventTime: timelineEntries.eventTime })
@@ -155,6 +179,15 @@ export async function POST(
     parsed.data.redactSensitive ? redactSensitiveText(parsed.data.prompt) : parsed.data.prompt
   }`;
 
+  const previewHash = sha256Hex(
+    JSON.stringify({
+      featureKey: parsed.data.featureKey,
+      prompt: finalPrompt,
+      untrustedContext: finalContext,
+      redacted: parsed.data.redactSensitive,
+    })
+  );
+
   if (parsed.data.mode === "preview") {
     return NextResponse.json({
       preview: {
@@ -163,8 +196,16 @@ export async function POST(
         untrustedContext: finalContext,
         citedRecordIds,
         redacted: parsed.data.redactSensitive,
+        previewHash,
       },
     });
+  }
+
+  if (!parsed.data.previewHash || parsed.data.previewHash !== previewHash) {
+    return NextResponse.json(
+      { error: "Preview hash missing or does not match the current context. Run preview again." },
+      { status: 400 }
+    );
   }
 
   // Resolve provider and model

@@ -456,13 +456,39 @@ export function EvidencePanel({
 
                 <div className="flex flex-wrap gap-2">
                   {item.type === "digital" && (
-                    <a
-                      href={`/api/evidence/${item.id}/download`}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const purpose = window.prompt(
+                          "State purpose for downloading this evidence:",
+                          "Forensic inspection"
+                        );
+                        if (!purpose || purpose.trim().length < 3) return;
+                        const res = await fetch(`/api/evidence/${item.id}/download`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ purpose: purpose.trim() }),
+                        });
+                        if (!res.ok) {
+                          const d = await res.json().catch(() => ({}));
+                          alert(d.error ?? "Download failed.");
+                          return;
+                        }
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${item.tagNumber}.bin`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                      }}
                       className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Download</span>
-                    </a>
+                    </button>
                   )}
                   <a
                     href={`/api/evidence/${item.id}/qr`}

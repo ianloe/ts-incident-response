@@ -61,15 +61,12 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const authz = await requireIncidentCapability(user.id, id, "incident:view");
+  const authz = await requireIncidentCapability(user.id, id, "chat:post");
   if ("error" in authz) {
     return NextResponse.json(
       { error: authz.error === "not_found" ? "Not found" : "Forbidden" },
       { status: authz.error === "not_found" ? 404 : 403 }
     );
-  }
-  if (authz.effectiveRole === "executive") {
-    return NextResponse.json({ error: "Executive role is read-only" }, { status: 403 });
   }
 
   const body = await req.json().catch(() => null);

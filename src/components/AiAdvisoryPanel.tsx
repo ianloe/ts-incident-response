@@ -26,6 +26,7 @@ export function AiAdvisoryPanel({ incidentId }: { incidentId: string }) {
     prompt: string;
     untrustedContext: string;
     citedRecordIds: string[];
+    previewHash: string;
   } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -65,7 +66,13 @@ export function AiAdvisoryPanel({ incidentId }: { incidentId: string }) {
       const res = await fetch(`/api/incidents/${incidentId}/ai`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "execute", featureKey, prompt, redactSensitive }),
+        body: JSON.stringify({
+          mode: "execute",
+          featureKey,
+          prompt,
+          redactSensitive,
+          previewHash: preview?.previewHash,
+        }),
       });
       const d = await res.json();
       if (!res.ok) {

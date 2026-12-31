@@ -134,6 +134,15 @@ export async function PATCH(
     }
   }
 
+  if (data.aiEnabled !== undefined && data.aiEnabled !== authz.incident.aiEnabled) {
+    if (authz.effectiveRole !== "incident_commander") {
+      return NextResponse.json(
+        { error: "Only an incident commander may enable or disable AI on an incident." },
+        { status: 403 }
+      );
+    }
+  }
+
   const updates: Partial<typeof incidents.$inferInsert> = {
     updatedAt: new Date(),
     version: data.version + 1,
@@ -185,6 +194,9 @@ export async function PATCH(
     payload: {
       version: updated.version,
       fields: Object.keys(data).filter((k) => k !== "version"),
+      ...(data.aiEnabled !== undefined && data.aiEnabled !== authz.incident.aiEnabled
+        ? { aiEnabled: { from: authz.incident.aiEnabled, to: data.aiEnabled } }
+        : {}),
     },
   });
 
