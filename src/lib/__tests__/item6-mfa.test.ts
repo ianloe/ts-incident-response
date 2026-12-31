@@ -6,8 +6,10 @@ import { eq } from "drizzle-orm";
 import { generateSecret, generateSync } from "otplib";
 import { encryptSecret } from "../crypto";
 import { GET as incidentsGet } from "@/app/api/incidents/route";
+import { POST as changePasswordPost } from "@/app/api/auth/change-password/route";
 import { POST as totpSetupPost } from "@/app/api/auth/totp/setup/route";
 import { POST as totpVerifyPost } from "@/app/api/auth/totp/verify/route";
+import { hash } from "@node-rs/argon2";
 
 describe("Item 6: Mandatory MFA, Pending TOTP & Replay Prevention", () => {
   let userId: string;
@@ -86,5 +88,55 @@ describe("Item 6: Mandatory MFA, Pending TOTP & Replay Prevention", () => {
       })
     );
     expect(replay.status).toBe(400);
+  });
+
+  it("allows fresh user with mustChangePassword and no MFA to change password then enrol TOTP", async () => {
+    const freshHash = await hash("InitialSeedPass123!");
+    const [freshUser] = await db
+      .insert(users)
+      .values({
+        email: `fresh-first-login-${Date.now()}@test.local`,
+        displayName: "Fresh Admin",
+        passwordHash: freshHash,
+        orgRole: "administrator",
+        totpEnabled: false,
+        mustChangePassword: true,
+      })
+      .returning();
+
+    // Simulate first login session (no MFA verified yet)
+    await actAsUser(freshUser!.id, false);
+
+    // 1. Change password must succeed even before MFA enrolment
+    const cpRes = await changePasswordPost(
+      new Request("http://localhost:3000/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: "InitialSeedPass123!",
+          newPassword: "NewStrongPassword123!",
+        }),
+      })
+    );
+    expect(cpRes.status).toBe(200);
+
+    // 2. Enrol TOTP
+    const setupRes = await totpSetupPost();
+    expect(setupRes.status).toBe(200);
+    const setupData = await setupRes.json();
+    const code = generateSync({ secret: setupData.secret });
+
+    const verifyRes = await totpVerifyPost(
+      new Request("http://localhost:3000/api/auth/totp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      })
+    );
+    expect(verifyRes.status).toBe(200);
+
+    // 3. Protected routes now succeed
+    const incRes = await incidentsGet();
+    expect(incRes.status).toBe(200);
   });
 });
