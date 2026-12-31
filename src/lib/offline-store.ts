@@ -10,32 +10,44 @@ export interface OfflineQueueItem {
 }
 
 const DB_NAME = "ir_command_offline_v1";
+const DB_VERSION = 2;
 const STORE_CACHE = "encrypted_cache";
 const STORE_QUEUE = "encrypted_queue";
-const KEY_STORAGE = "ir_cmd_offline_key_jwk";
+const STORE_KEYS = "crypto_keys";
+const AES_KEY_ID = "aes_gcm_key";
+const LEGACY_KEY_STORAGE = "ir_cmd_offline_key_jwk";
 
 async function getOrCreateAesKey(): Promise<CryptoKey> {
   if (typeof window === "undefined" || !window.crypto?.subtle) {
     throw new Error("Web Crypto subtle API unavailable");
   }
-  const existing = window.localStorage.getItem(KEY_STORAGE);
+  window.localStorage.removeItem(LEGACY_KEY_STORAGE);
+
+  const db = await openDb();
+  const existing = await new Promise<CryptoKey | undefined>((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYS, "readonly");
+    const req = tx.objectStore(STORE_KEYS).get(AES_KEY_ID);
+    req.onsuccess = () => resolve(req.result as CryptoKey | undefined);
+    req.onerror = () => reject(req.error);
+  });
+
   if (existing) {
-    const jwk = JSON.parse(existing) as JsonWebKey;
-    return await window.crypto.subtle.importKey(
-      "jwk",
-      jwk,
-      { name: "AES-GCM", length: 256 },
-      true,
-      ["encrypt", "decrypt"]
-    );
+    return existing;
   }
+
   const key = await window.crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 },
-    true,
+    false,
     ["encrypt", "decrypt"]
   );
-  const exported = await window.crypto.subtle.exportKey("jwk", key);
-  window.localStorage.setItem(KEY_STORAGE, JSON.stringify(exported));
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYS, "readwrite");
+    tx.objectStore(STORE_KEYS).put(key, AES_KEY_ID);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
   return key;
 }
 
@@ -70,7 +82,7 @@ export async function decryptJsonWithWebCrypto<T>(
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_CACHE)) {
@@ -78,6 +90,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_QUEUE)) {
         db.createObjectStore(STORE_QUEUE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(STORE_KEYS)) {
+        db.createObjectStore(STORE_KEYS);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -251,7 +266,7 @@ export async function flushOfflineQueue(): Promise<{
  */
 export async function wipeOfflineStore(): Promise<void> {
   if (typeof window !== "undefined") {
-    window.localStorage.removeItem(KEY_STORAGE);
+    window.localStorage.removeItem(LEGACY_KEY_STORAGE);
   }
   if (typeof indexedDB !== "undefined") {
     await new Promise<void>((resolve) => {
