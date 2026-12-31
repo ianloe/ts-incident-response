@@ -17,7 +17,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
   }
 
-  const user = await getCurrentUser({ allowMustChangePassword: true });
+  const user = await getCurrentUser({
+    allowMustChangePassword: true,
+    allowUnverifiedMfa: true,
+  });
   if (!user) {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
   }
