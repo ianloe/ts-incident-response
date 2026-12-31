@@ -71,9 +71,16 @@ interface TaskItem {
   id: string;
   title: string;
   status: string;
+  assigneeId: string | null;
   assigneeName: string | null;
   dueAt: string | null;
   version: number;
+}
+
+interface MemberItem {
+  userId: string;
+  displayName: string;
+  role: string;
 }
 
 interface ChatItem {
@@ -120,6 +127,7 @@ export function IncidentCollaborationPanel({
   const [skipReason, setSkipReason] = useState("");
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [tasksList, setTasksList] = useState<TaskItem[]>([]);
+  const [membersList, setMembersList] = useState<MemberItem[]>([]);
   const [chatList, setChatList] = useState<ChatItem[]>([]);
   const [iocList, setIocList] = useState<IocItem[]>([]);
   const [assetList, setAssetList] = useState<AssetItem[]>([]);
@@ -128,6 +136,8 @@ export function IncidentCollaborationPanel({
 
   // Quick add states
   const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState("");
+  const [newTaskDueAt, setNewTaskDueAt] = useState("");
   const [newChatBody, setNewChatBody] = useState("");
   const [isHandover, setIsHandover] = useState(false);
   const [newIocType, setNewIocType] = useState("domain");
@@ -137,11 +147,12 @@ export function IncidentCollaborationPanel({
   const [newTimelineSummary, setNewTimelineSummary] = useState("");
 
   const loadAll = useCallback(async () => {
-    const [pbRes, runsRes, tlRes, tRes, cRes, iocRes, aRes] = await Promise.all([
+    const [pbRes, runsRes, tlRes, tRes, incRes, cRes, iocRes, aRes] = await Promise.all([
       fetch("/api/playbooks"),
       fetch(`/api/incidents/${incidentId}/playbooks`),
       fetch(`/api/incidents/${incidentId}/timeline`),
       fetch(`/api/incidents/${incidentId}/tasks`),
+      fetch(`/api/incidents/${incidentId}`),
       fetch(`/api/incidents/${incidentId}/chat`),
       fetch(`/api/incidents/${incidentId}/iocs`),
       fetch(`/api/incidents/${incidentId}/assets`),
@@ -157,6 +168,7 @@ export function IncidentCollaborationPanel({
     if (runsRes.ok) setRuns((await runsRes.json()).runs ?? []);
     if (tlRes.ok) setTimeline((await tlRes.json()).entries ?? []);
     if (tRes.ok) setTasksList((await tRes.json()).tasks ?? []);
+    if (incRes.ok) setMembersList((await incRes.json()).members ?? []);
     if (cRes.ok) setChatList((await cRes.json()).messages ?? []);
     if (iocRes.ok) setIocList((await iocRes.json()).iocs ?? []);
     if (aRes.ok) setAssetList((await aRes.json()).assets ?? []);
@@ -228,15 +240,45 @@ export function IncidentCollaborationPanel({
 
   async function handleAddTask(e: React.FormEvent) {
     e.preventDefault();
+    setErr(null);
     const res = await fetch(`/api/incidents/${incidentId}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: newTaskTitle }),
+      body: JSON.stringify({
+        title: newTaskTitle,
+        assigneeId: newTaskAssigneeId || undefined,
+        dueAt: newTaskDueAt ? new Date(newTaskDueAt).toISOString() : undefined,
+      }),
     });
     if (res.ok) {
       setNewTaskTitle("");
+      setNewTaskAssigneeId("");
+      setNewTaskDueAt("");
       await loadAll();
+    } else {
+      setErr((await res.json()).error ?? "Failed to create task.");
     }
+  }
+
+  async function handleUpdateTask(
+    task: TaskItem,
+    patch: { status?: string; assigneeId?: string | null }
+  ) {
+    setErr(null);
+    const res = await fetch(`/api/incidents/${incidentId}/tasks`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        taskId: task.id,
+        version: task.version,
+        ...patch,
+      }),
+    });
+    if (!res.ok) {
+      setErr((await res.json()).error ?? "Failed to update task.");
+      return;
+    }
+    await loadAll();
   }
 
   async function handlePostChat(e: React.FormEvent) {
@@ -554,13 +596,33 @@ export function IncidentCollaborationPanel({
       {tab === "tasks" && (
         <div className="space-y-2 text-xs">
           {canEdit && (
-            <form onSubmit={handleAddTask} className="flex gap-2">
+            <form onSubmit={handleAddTask} className="flex flex-wrap gap-2">
               <input
                 required
                 placeholder="New response task..."
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
-                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                className="min-w-48 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+              />
+              <select
+                aria-label="Assign task to responder"
+                value={newTaskAssigneeId}
+                onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+              >
+                <option value="">Unassigned</option>
+                {membersList.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.displayName} ({m.role.replace("_", " ")})
+                  </option>
+                ))}
+              </select>
+              <input
+                type="datetime-local"
+                aria-label="Task due time"
+                value={newTaskDueAt}
+                onChange={(e) => setNewTaskDueAt(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
               />
               <button type="submit" className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-slate-950">
                 Add task
@@ -568,11 +630,51 @@ export function IncidentCollaborationPanel({
             </form>
           )}
           {tasksList.map((t) => (
-            <div key={t.id} className="flex items-center justify-between rounded border border-slate-800 bg-slate-950 px-2.5 py-1.5">
-              <span className="text-slate-100">{t.title}</span>
-              <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                {t.status}
-              </span>
+            <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2.5 py-2">
+              <div>
+                <span className="font-medium text-slate-100">{t.title}</span>
+                {t.dueAt && (
+                  <p className="text-[11px] text-slate-400">
+                    Due: {new Date(t.dueAt).toLocaleString("en-GB")}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canEdit ? (
+                  <>
+                    <select
+                      aria-label={`Assignee for ${t.title}`}
+                      value={t.assigneeId ?? ""}
+                      onChange={(e) =>
+                        handleUpdateTask(t, { assigneeId: e.target.value || null })
+                      }
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200"
+                    >
+                      <option value="">Unassigned</option>
+                      {membersList.map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={`Status for ${t.title}`}
+                      value={t.status}
+                      onChange={(e) => handleUpdateTask(t, { status: e.target.value })}
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200"
+                    >
+                      <option value="open">open</option>
+                      <option value="in_progress">in_progress</option>
+                      <option value="done">done</option>
+                      <option value="blocked">blocked</option>
+                    </select>
+                  </>
+                ) : (
+                  <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                    {t.assigneeName ?? "Unassigned"} | {t.status}
+                  </span>
+                )}
+              </div>
             </div>
           ))}
         </div>
