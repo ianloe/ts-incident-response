@@ -270,6 +270,31 @@ export const incidentMemberships = pgTable(
   ]
 );
 
+export const memberRoleApprovals = pgTable(
+  "member_role_approvals",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    incidentId: uuid("incident_id")
+      .notNull()
+      .references(() => incidents.id, { onDelete: "cascade" }),
+    targetUserId: uuid("target_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    requestedRole: orgRoleEnum("requested_role").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    requestedBy: uuid("requested_by")
+      .notNull()
+      .references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("member_role_approvals_incident_idx").on(table.incidentId, table.status),
+  ]
+);
+
 // --- Append-only Hash-Chained Audit Log ---
 
 export const auditLog = pgTable(
