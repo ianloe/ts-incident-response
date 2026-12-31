@@ -387,6 +387,15 @@ export function IncidentCollaborationPanel({
             </div>
           )}
 
+          {runs.length === 0 && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-slate-400">
+              No playbook started for this incident yet.
+              {canEdit
+                ? " Select a playbook above and click Start playbook."
+                : " Only Incident Commanders, Responders, or Scribes can start a playbook."}
+            </div>
+          )}
+
           {runs.map((run) => {
             const activeStep =
               run.playbook.stepsJson.find((s) => s.id === run.currentStepId) ??
