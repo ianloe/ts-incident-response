@@ -74,7 +74,7 @@ export async function POST(req: Request) {
   }
 
   const secret = decryptSecret(targetEncrypted);
-  const result = verifySync({ token: code, secret });
+  const result = verifySync({ token: code, secret, epochTolerance: 30 });
   if (!result.valid) {
     return NextResponse.json({ error: "Verification code did not match" }, { status: 400 });
   }

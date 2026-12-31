@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { sessions, users } from "@/db/schema";
+import { recoveryCodes, sessions, totpSecrets, users, webauthnCredentials } from "@/db/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { hash } from "@node-rs/argon2";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
@@ -30,6 +30,10 @@ const patchUserSchema = z.discriminatedUnion("action", [
     action: z.literal("reset_password"),
     userId: z.string().uuid(),
     newPassword: z.string().min(14).max(128),
+  }),
+  z.object({
+    action: z.literal("reset_mfa"),
+    userId: z.string().uuid(),
   }),
   z.object({
     action: z.literal("set_active"),
@@ -151,6 +155,32 @@ export async function PATCH(req: Request) {
   }
 
   const now = new Date();
+
+  if (parsed.data.action === "reset_mfa") {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({ totpEnabled: false, updatedAt: now })
+        .where(eq(users.id, target.id));
+
+      await tx.delete(totpSecrets).where(eq(totpSecrets.userId, target.id));
+      await tx.delete(recoveryCodes).where(eq(recoveryCodes.userId, target.id));
+      await tx.delete(webauthnCredentials).where(eq(webauthnCredentials.userId, target.id));
+      await tx
+        .update(sessions)
+        .set({ revokedAt: now, revokeReason: "admin_mfa_reset" })
+        .where(and(eq(sessions.userId, target.id), isNull(sessions.revokedAt)));
+    });
+
+    await appendAuditLog({
+      actorId: user.id,
+      action: "admin.user_mfa_reset",
+      targetType: "user",
+      targetId: target.id,
+    });
+
+    return NextResponse.json({ ok: true });
+  }
 
   if (parsed.data.action === "reset_password") {
     const newHash = await hash(parsed.data.newPassword, {

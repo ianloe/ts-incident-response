@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { totpSecrets, users } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { recoveryCodes, totpSecrets, users } from "@/db/schema";
+import { and, eq, isNull } from "drizzle-orm";
 import {
   createSession,
   setSessionCookie,
@@ -12,14 +12,14 @@ import {
 import { checkIpRateLimitDb, checkRateLimitDb, extractClientIp, resetRateLimitDb } from "@/lib/rate-limit";
 import { hash } from "@node-rs/argon2";
 import { appendAuditLog } from "@/lib/audit";
-import { sha256Hex } from "@/lib/crypto";
-import { decryptSecret } from "@/lib/crypto";
+import { decryptSecret, hmacSha256Hex, sha256Hex } from "@/lib/crypto";
 import { verifySync } from "otplib";
 
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
   totpCode: z.string().optional(),
+  recoveryCode: z.string().optional(),
 });
 
 export async function POST(req: Request) {
@@ -79,47 +79,98 @@ export async function POST(req: Request) {
   }
 
   let mfaVerified = false;
+  let mfaMethod = "password_only";
   if (user.totpEnabled) {
-    if (!parsed.data.totpCode) {
-      return NextResponse.json(
-        { error: "MFA code required", mfaRequired: true },
-        { status: 401 }
-      );
-    }
-    const [totpRow] = await db
-      .select()
-      .from(totpSecrets)
-      .where(eq(totpSecrets.userId, user.id))
-      .limit(1);
-    if (!totpRow || !totpRow.encryptedSecret) {
-      return NextResponse.json({ error: "MFA configuration missing" }, { status: 500 });
-    }
-    const code = parsed.data.totpCode.trim();
-    const codeHash = sha256Hex(`${user.id}:${code}`);
-    if (
-      totpRow.lastUsedCodeHash === codeHash &&
-      totpRow.lastUsedAt &&
-      Date.now() - totpRow.lastUsedAt.getTime() < 90_000
-    ) {
-      return NextResponse.json({ error: "Replayed MFA code rejected" }, { status: 401 });
-    }
-    const secret = decryptSecret(totpRow.encryptedSecret);
-    const result = verifySync({ token: code, secret });
-    if (!result.valid) {
+    const recovery = parsed.data.recoveryCode?.trim();
+    if (recovery) {
+      const [recIpRl, recAcctRl] = await Promise.all([
+        checkIpRateLimitDb("recovery", ip, 15, 60_000),
+        checkRateLimitDb(`recovery:acct:${user.id}`, 5, 60_000),
+      ]);
+      if (!recIpRl.allowed || !recAcctRl.allowed) {
+        const retry = Math.max(recIpRl.retryAfterSec, recAcctRl.retryAfterSec);
+        return NextResponse.json(
+          { error: "Too many recovery code attempts. Please wait." },
+          { status: 429, headers: { "Retry-After": String(retry) } }
+        );
+      }
+
+      const recHash = hmacSha256Hex(`${user.id}:${recovery.toUpperCase()}`);
+      const [consumed] = await db
+        .update(recoveryCodes)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(recoveryCodes.userId, user.id),
+            eq(recoveryCodes.codeHash, recHash),
+            isNull(recoveryCodes.usedAt)
+          )
+        )
+        .returning({ id: recoveryCodes.id });
+
+      if (!consumed) {
+        await appendAuditLog({
+          actorId: user.id,
+          action: "auth.mfa_failed",
+          targetType: "user",
+          targetId: user.id,
+          payload: { method: "recovery_code", ip },
+        });
+        return NextResponse.json({ error: "Invalid recovery code" }, { status: 401 });
+      }
+
+      mfaVerified = true;
+      mfaMethod = "password_recovery_code";
       await appendAuditLog({
         actorId: user.id,
-        action: "auth.mfa_failed",
+        action: "auth.recovery_code_used",
         targetType: "user",
         targetId: user.id,
-        payload: { method: "totp", ip },
+        payload: { ip },
       });
-      return NextResponse.json({ error: "Invalid MFA code" }, { status: 401 });
+    } else {
+      if (!parsed.data.totpCode) {
+        return NextResponse.json(
+          { error: "MFA code required", mfaRequired: true },
+          { status: 401 }
+        );
+      }
+      const [totpRow] = await db
+        .select()
+        .from(totpSecrets)
+        .where(eq(totpSecrets.userId, user.id))
+        .limit(1);
+      if (!totpRow || !totpRow.encryptedSecret) {
+        return NextResponse.json({ error: "MFA configuration missing" }, { status: 500 });
+      }
+      const code = parsed.data.totpCode.trim();
+      const codeHash = sha256Hex(`${user.id}:${code}`);
+      if (
+        totpRow.lastUsedCodeHash === codeHash &&
+        totpRow.lastUsedAt &&
+        Date.now() - totpRow.lastUsedAt.getTime() < 90_000
+      ) {
+        return NextResponse.json({ error: "Replayed MFA code rejected" }, { status: 401 });
+      }
+      const secret = decryptSecret(totpRow.encryptedSecret);
+      const result = verifySync({ token: code, secret, epochTolerance: 30 });
+      if (!result.valid) {
+        await appendAuditLog({
+          actorId: user.id,
+          action: "auth.mfa_failed",
+          targetType: "user",
+          targetId: user.id,
+          payload: { method: "totp", ip },
+        });
+        return NextResponse.json({ error: "Invalid MFA code" }, { status: 401 });
+      }
+      await db
+        .update(totpSecrets)
+        .set({ lastUsedCodeHash: codeHash, lastUsedAt: new Date() })
+        .where(eq(totpSecrets.userId, user.id));
+      mfaVerified = true;
+      mfaMethod = "password_totp";
     }
-    await db
-      .update(totpSecrets)
-      .set({ lastUsedCodeHash: codeHash, lastUsedAt: new Date() })
-      .where(eq(totpSecrets.userId, user.id));
-    mfaVerified = true;
   }
 
   const { rawToken, sessionId, expiresAt } = await createSession({
@@ -138,7 +189,7 @@ export async function POST(req: Request) {
     action: "auth.login_success",
     targetType: "session",
     targetId: sessionId,
-    payload: { method: mfaVerified ? "password_totp" : "password_only", ip },
+    payload: { method: mfaMethod, ip },
   });
 
   return NextResponse.json({
