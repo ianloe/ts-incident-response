@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { incidentMemberships, memberRoleApprovals, users } from "@/db/schema";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { OrgRole, requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { appendAuditLog } from "@/lib/audit";
@@ -47,6 +47,48 @@ const assignMemberSchema = z.object({
   ]),
   expiresAt: z.string().datetime().nullable().optional(),
 });
+
+export async function GET(
+  _req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  const authz = await requireIncidentCapability(user.id, id, "incident:assign_team");
+  if ("error" in authz) {
+    return NextResponse.json(
+      { error: authz.error === "not_found" ? "Not found" : "Forbidden" },
+      { status: authz.error === "not_found" ? 404 : 403 }
+    );
+  }
+
+  const pendingApprovals = await db
+    .select({
+      id: memberRoleApprovals.id,
+      targetUserId: memberRoleApprovals.targetUserId,
+      targetName: users.displayName,
+      targetEmail: users.email,
+      requestedRole: memberRoleApprovals.requestedRole,
+      requestedBy: memberRoleApprovals.requestedBy,
+      expiresAt: memberRoleApprovals.expiresAt,
+      createdAt: memberRoleApprovals.createdAt,
+    })
+    .from(memberRoleApprovals)
+    .innerJoin(users, eq(memberRoleApprovals.targetUserId, users.id))
+    .where(
+      and(
+        eq(memberRoleApprovals.incidentId, id),
+        eq(memberRoleApprovals.status, "pending")
+      )
+    )
+    .orderBy(desc(memberRoleApprovals.createdAt));
+
+  return NextResponse.json({ pendingApprovals });
+}
 
 export async function POST(
   req: Request,

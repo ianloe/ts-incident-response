@@ -128,6 +128,15 @@ export function IncidentCollaborationPanel({
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [tasksList, setTasksList] = useState<TaskItem[]>([]);
   const [membersList, setMembersList] = useState<MemberItem[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<
+    Array<{
+      id: string;
+      targetName: string;
+      targetEmail: string;
+      requestedRole: string;
+      requestedBy: string;
+    }>
+  >([]);
   const [chatList, setChatList] = useState<ChatItem[]>([]);
   const [iocList, setIocList] = useState<IocItem[]>([]);
   const [assetList, setAssetList] = useState<AssetItem[]>([]);
@@ -169,6 +178,8 @@ export function IncidentCollaborationPanel({
     if (tlRes.ok) setTimeline((await tlRes.json()).entries ?? []);
     if (tRes.ok) setTasksList((await tRes.json()).tasks ?? []);
     if (incRes.ok) setMembersList((await incRes.json()).members ?? []);
+    const memRes = await fetch(`/api/incidents/${incidentId}/members`);
+    if (memRes.ok) setPendingApprovals((await memRes.json()).pendingApprovals ?? []);
     if (cRes.ok) setChatList((await cRes.json()).messages ?? []);
     if (iocRes.ok) setIocList((await iocRes.json()).iocs ?? []);
     if (aRes.ok) setAssetList((await aRes.json()).assets ?? []);
@@ -629,6 +640,58 @@ export function IncidentCollaborationPanel({
               </button>
             </form>
           )}
+          <div className="space-y-2">
+            <h3 className="font-semibold text-slate-200">Pending Role Approvals</h3>
+            {pendingApprovals.length === 0 ? (
+              <p className="text-slate-500">No pending role approvals.</p>
+            ) : (
+              pendingApprovals.map((ap) => (
+                <div
+                  key={ap.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-slate-950 px-2.5 py-2"
+                >
+                  <div>
+                    <span className="font-medium text-slate-100">{ap.targetName}</span>{" "}
+                    <span className="text-slate-400">({ap.targetEmail})</span>
+                    <p className="text-[11px] text-amber-300">
+                      Requested role: {ap.requestedRole.replace("_", " ")}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(`/api/incidents/${incidentId}/members`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ approvalId: ap.id, decision: "approve" }),
+                        });
+                        if (res.ok) await loadAll();
+                      }}
+                      className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(`/api/incidents/${incidentId}/members`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ approvalId: ap.id, decision: "reject" }),
+                        });
+                        if (res.ok) await loadAll();
+                      }}
+                      className="rounded border border-red-500/50 px-2 py-1 text-[11px] text-red-200 hover:bg-red-950"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
           {tasksList.map((t) => (
             <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2.5 py-2">
               <div>
