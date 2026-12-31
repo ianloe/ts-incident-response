@@ -22,7 +22,9 @@ export type IncidentCapability =
   | "evidence:custody_transfer"
   | "evidence:legal_hold"
   | "audit:verify"
-  | "ai:use";
+  | "ai:use"
+  | "report:generate"
+  | "report:approve";
 
 const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
   administrator: new Set([
@@ -40,6 +42,8 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
     "evidence:collect",
     "audit:verify",
     "ai:use",
+    "report:generate",
+    "report:approve",
   ]),
   responder: new Set([
     "incident:view",
@@ -54,17 +58,21 @@ const ROLE_CAPABILITIES: Record<OrgRole, ReadonlySet<IncidentCapability>> = {
     "evidence:legal_hold",
     "audit:verify",
     "ai:use",
+    "report:generate",
   ]),
   scribe: new Set([
     "incident:view",
     "incident:edit",
     "ai:use",
+    "report:generate",
   ]),
   legal_privacy: new Set([
     "incident:view",
     "evidence:legal_hold",
     "audit:verify",
     "ai:use",
+    "report:generate",
+    "report:approve",
   ]),
   communications: new Set([
     "incident:view",

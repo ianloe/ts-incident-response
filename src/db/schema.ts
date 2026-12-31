@@ -806,6 +806,10 @@ export const reports = pgTable(
     isRedacted: boolean("is_redacted").notNull().default(false),
     status: text("status").notNull().default("draft"), // draft | approved
     sha256: text("sha256").notNull(),
+    objectKey: text("object_key"),
+    objectVersionId: text("object_version_id"),
+    draftReportId: uuid("draft_report_id"),
+    snapshotJson: jsonb("snapshot_json").$type<Record<string, unknown>>(),
     generatedBy: uuid("generated_by")
       .notNull()
       .references(() => users.id),
