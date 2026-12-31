@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { UserAdminPanel } from "@/components/UserAdminPanel";
 import { LlmAdminPanel } from "@/components/LlmAdminPanel";
+import { PlaybookAndFrameworkAdminPanel } from "@/components/PlaybookAndFrameworkAdminPanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 interface MeUser {
@@ -211,6 +212,7 @@ export default function AdminPage() {
 
         <UserAdminPanel />
         <LlmAdminPanel />
+        <PlaybookAndFrameworkAdminPanel />
 
         <section
           aria-label="Account security and audit integrity"
