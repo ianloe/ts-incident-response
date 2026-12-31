@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Bot, CheckCircle2, PlugZap, ShieldAlert } from "lucide-react";
+import { Bot, CheckCircle2, PlugZap, ShieldAlert, Trash2 } from "lucide-react";
 
 interface Preset {
   preset: string;
@@ -93,6 +93,41 @@ export function LlmAdminPanel() {
   }
 
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  async function handleDelete(provider: ProviderRow) {
+    if (!window.confirm(`Remove provider "${provider.name}"?`)) {
+      return;
+    }
+    setErr(null);
+    setMsg(null);
+    setDeletingId(provider.id);
+    try {
+      const res = await fetch("/api/admin/llm", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: provider.id }),
+      });
+      const text = await res.text();
+      let d: { error?: string } = {};
+      try {
+        d = JSON.parse(text);
+      } catch {
+        setErr(`Failed to remove provider (HTTP ${res.status}).`);
+        return;
+      }
+      if (!res.ok) {
+        setErr(d.error ?? "Failed to remove provider.");
+        return;
+      }
+      setMsg(`Removed provider ${provider.name}.`);
+      await load();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Failed to remove provider.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   async function handleTest(providerId: string) {
     setErr(null);
@@ -260,15 +295,26 @@ export function LlmAdminPanel() {
                   Key: {p.hasApiKey ? "Stored (encrypted)" : "None"} | Model: {p.defaultModel || "Unset"}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={testingId === p.id}
-                onClick={() => handleTest(p.id)}
-                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-              >
-                <PlugZap className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                <span>{testingId === p.id ? "Testing..." : "Test & fetch models"}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={testingId === p.id || deletingId === p.id}
+                  onClick={() => handleTest(p.id)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <PlugZap className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>{testingId === p.id ? "Testing..." : "Test & fetch models"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingId === p.id || testingId === p.id}
+                  onClick={() => handleDelete(p)}
+                  className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-950/50 px-2.5 py-1 text-red-200 hover:bg-red-900/60 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-red-400" aria-hidden="true" />
+                  <span>{deletingId === p.id ? "Removing..." : "Remove"}</span>
+                </button>
+              </div>
             </div>
           ))}
         </div>
