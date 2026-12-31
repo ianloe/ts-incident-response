@@ -12,6 +12,7 @@ import {
 import { checkRateLimitDb, extractClientIp, resetRateLimitDb } from "@/lib/rate-limit";
 import { hash } from "@node-rs/argon2";
 import { appendAuditLog } from "@/lib/audit";
+import { sha256Hex } from "@/lib/crypto";
 import { decryptSecret } from "@/lib/crypto";
 import { verifySync } from "otplib";
 
@@ -90,11 +91,20 @@ export async function POST(req: Request) {
       .from(totpSecrets)
       .where(eq(totpSecrets.userId, user.id))
       .limit(1);
-    if (!totpRow) {
+    if (!totpRow || !totpRow.encryptedSecret) {
       return NextResponse.json({ error: "MFA configuration missing" }, { status: 500 });
     }
+    const code = parsed.data.totpCode.trim();
+    const codeHash = sha256Hex(`${user.id}:${code}`);
+    if (
+      totpRow.lastUsedCodeHash === codeHash &&
+      totpRow.lastUsedAt &&
+      Date.now() - totpRow.lastUsedAt.getTime() < 90_000
+    ) {
+      return NextResponse.json({ error: "Replayed MFA code rejected" }, { status: 401 });
+    }
     const secret = decryptSecret(totpRow.encryptedSecret);
-    const result = verifySync({ token: parsed.data.totpCode.trim(), secret });
+    const result = verifySync({ token: code, secret });
     if (!result.valid) {
       await appendAuditLog({
         actorId: user.id,
@@ -105,6 +115,10 @@ export async function POST(req: Request) {
       });
       return NextResponse.json({ error: "Invalid MFA code" }, { status: 401 });
     }
+    await db
+      .update(totpSecrets)
+      .set({ lastUsedCodeHash: codeHash, lastUsedAt: new Date() })
+      .where(eq(totpSecrets.userId, user.id));
     mfaVerified = true;
   }
 

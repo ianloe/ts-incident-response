@@ -7,7 +7,7 @@ import { verify } from "@node-rs/argon2";
 
 export const SESSION_COOKIE_NAME = "ir_cmd_session";
 const SESSION_TTL_HOURS = 12;
-const REAUTH_WINDOW_MINUTES = 15;
+const REAUTH_WINDOW_MINUTES = 5;
 
 export interface AuthenticatedUser {
   id: string;
@@ -67,6 +67,7 @@ export async function clearSessionCookie() {
 
 export async function getCurrentUser(options?: {
   allowMustChangePassword?: boolean;
+  allowUnverifiedMfa?: boolean;
 }): Promise<AuthenticatedUser | null> {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
@@ -96,6 +97,9 @@ export async function getCurrentUser(options?: {
   if (row.user.mustChangePassword && !options?.allowMustChangePassword) {
     return null;
   }
+  if (!row.session.mfaVerifiedAt && !options?.allowUnverifiedMfa) {
+    return null;
+  }
 
   return {
     id: row.user.id,
@@ -111,10 +115,13 @@ export async function getCurrentUser(options?: {
   };
 }
 
-export function isReauthFresh(reauthVerifiedAt: Date | null): boolean {
+export function isReauthFresh(
+  reauthVerifiedAt: Date | null,
+  maxMinutes = REAUTH_WINDOW_MINUTES
+): boolean {
   if (!reauthVerifiedAt) return false;
   const ageMs = Date.now() - reauthVerifiedAt.getTime();
-  return ageMs <= REAUTH_WINDOW_MINUTES * 60 * 1000;
+  return ageMs <= maxMinutes * 60 * 1000;
 }
 
 export async function verifyPassword(hashStr: string, plaintext: string): Promise<boolean> {

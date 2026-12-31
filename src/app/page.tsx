@@ -15,6 +15,7 @@ interface MeResponse {
     timezone: string;
     totpEnabled: boolean;
     mustChangePassword?: boolean;
+    mustEnrollMfa?: boolean;
     mfaVerified: boolean;
   };
 }
@@ -66,6 +67,10 @@ export default function HomePage() {
 
   if (user.mustChangePassword) {
     return <ForcePasswordChange onChanged={checkSession} />;
+  }
+
+  if (user.mustEnrollMfa) {
+    return <ForceMfaEnrolment onEnrolled={checkSession} />;
   }
 
   return (
@@ -140,6 +145,112 @@ function ForcePasswordChange({ onChanged }: { onChanged: () => void }) {
           Update password
         </button>
       </form>
+    </main>
+  );
+}
+
+function ForceMfaEnrolment({ onEnrolled }: { onEnrolled: () => void }) {
+  const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
+  const [secret, setSecret] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function startSetup() {
+    setErr(null);
+    const res = await fetch("/api/auth/totp/setup", { method: "POST" });
+    const d = await res.json();
+    if (!res.ok) {
+      setErr(d.error ?? "Failed to start TOTP enrolment.");
+      return;
+    }
+    setQrCodeUrl(d.qrCodeDataUrl ?? null);
+    setSecret(d.manualKey ?? null);
+  }
+
+  async function verifyCode(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    const res = await fetch("/api/auth/totp/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setErr(d.error ?? "Failed to verify TOTP code.");
+      return;
+    }
+    const rcRes = await fetch("/api/auth/recovery-codes", { method: "POST" });
+    if (rcRes.ok) {
+      const rcData = await rcRes.json();
+      setRecoveryCodes(rcData.codes ?? null);
+      return;
+    }
+    onEnrolled();
+  }
+
+  return (
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4">
+      <div className="space-y-4 rounded-xl border border-amber-500/50 bg-slate-900 p-6 text-sm">
+        <h1 className="text-lg font-bold text-slate-100">Multi-Factor Enrolment Required</h1>
+        <p className="text-xs text-slate-400">
+          Multi-factor authentication is mandatory. Enrol an authenticator app before accessing incidents.
+        </p>
+        {err && (
+          <div role="alert" className="rounded border border-red-500/50 bg-red-950/60 p-2 text-xs text-red-200">
+            {err}
+          </div>
+        )}
+        {recoveryCodes ? (
+          <div className="space-y-3">
+            <p className="text-xs text-amber-200">
+              Save these one-time recovery codes in a secure password manager. They will not be shown again.
+            </p>
+            <div className="grid grid-cols-2 gap-2 rounded bg-slate-950 p-3 font-mono text-xs text-slate-200">
+              {recoveryCodes.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onEnrolled}
+              className="w-full rounded-lg bg-amber-500 px-4 py-2 font-semibold text-slate-950"
+            >
+              Continue to workspace
+            </button>
+          </div>
+        ) : !secret ? (
+          <button
+            type="button"
+            onClick={startSetup}
+            className="w-full rounded-lg bg-amber-500 px-4 py-2 font-semibold text-slate-950"
+          >
+            Set up authenticator app
+          </button>
+        ) : (
+          <form onSubmit={verifyCode} className="space-y-3">
+            {qrCodeUrl && (
+              <img src={qrCodeUrl} alt="TOTP QR code" className="mx-auto h-40 w-40 rounded bg-white p-2" />
+            )}
+            <p className="break-all rounded bg-slate-950 p-2 font-mono text-xs text-slate-300">{secret}</p>
+            <input
+              type="text"
+              required
+              placeholder="6-digit authenticator code"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-amber-500 px-4 py-2 font-semibold text-slate-950"
+            >
+              Verify and activate MFA
+            </button>
+          </form>
+        )}
+      </div>
     </main>
   );
 }

@@ -182,7 +182,11 @@ export async function PATCH(req: Request) {
   }
 
   // Action: set_active
-  if (!parsed.data.isActive && target.orgRole === "administrator" && target.isActive) {
+  const activePayload = parsed.data;
+  if (activePayload.action !== "set_active") {
+    return NextResponse.json({ error: "Invalid action" }, { status: 400 });
+  }
+  if (!activePayload.isActive && target.orgRole === "administrator" && target.isActive) {
     const activeAdmins = await db
       .select({ id: users.id })
       .from(users)
@@ -199,10 +203,10 @@ export async function PATCH(req: Request) {
   await db.transaction(async (tx) => {
     await tx
       .update(users)
-      .set({ isActive: parsed.data.isActive, updatedAt: now })
+      .set({ isActive: activePayload.isActive, updatedAt: now })
       .where(eq(users.id, target.id));
 
-    if (!parsed.data.isActive) {
+    if (!activePayload.isActive) {
       await tx
         .update(sessions)
         .set({ revokedAt: now, revokeReason: "account_disabled" })
@@ -212,10 +216,10 @@ export async function PATCH(req: Request) {
 
   await appendAuditLog({
     actorId: user.id,
-    action: parsed.data.isActive ? "admin.user_enabled" : "admin.user_disabled",
+    action: activePayload.isActive ? "admin.user_enabled" : "admin.user_disabled",
     targetType: "user",
     targetId: target.id,
   });
 
-  return NextResponse.json({ ok: true, isActive: parsed.data.isActive });
+  return NextResponse.json({ ok: true, isActive: activePayload.isActive });
 }

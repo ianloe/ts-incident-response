@@ -103,10 +103,27 @@ export const totpSecrets = pgTable("totp_secrets", {
   userId: uuid("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
-  encryptedSecret: text("encrypted_secret").notNull(),
+  encryptedSecret: text("encrypted_secret"),
+  pendingEncryptedSecret: text("pending_encrypted_secret"),
+  lastUsedCodeHash: text("last_used_code_hash"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   verifiedAt: timestamp("verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const recoveryCodes = pgTable(
+  "recovery_codes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("recovery_codes_user_idx").on(table.userId)]
+);
 
 export const authChallenges = pgTable("auth_challenges", {
   id: uuid("id").defaultRandom().primaryKey(),

@@ -78,6 +78,13 @@
       "when": 1798681378100,
       "tag": "0010_dry_iron_man",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798681466057,
+      "tag": "0011_lazy_sentinel",
+      "breakpoints": true
     }
   ]
 }

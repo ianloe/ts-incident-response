@@ -5,10 +5,20 @@ import { authChallenges, users, webauthnCredentials } from "@/db/schema";
 import { and, eq, gt } from "drizzle-orm";
 import { createSession, setSessionCookie, verifyCsrfOrigin } from "@/lib/auth";
 import { appendAuditLog } from "@/lib/audit";
+import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
   if (!(await verifyCsrfOrigin())) {
     return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
+  }
+
+  const ip = extractClientIp(req);
+  const ipRl = await checkRateLimitDb(`webauthn_auth_ver:ip:${ip}`, 15, 60_000);
+  if (!ipRl.allowed) {
+    return NextResponse.json(
+      { error: "Too many passkey authentication attempts." },
+      { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } }
+    );
   }
 
   const body = await req.json().catch(() => null);
@@ -16,9 +26,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid authentication payload" }, { status: 400 });
   }
 
+  // Single-use challenge: atomically consume BEFORE verification
   const [challengeRow] = await db
-    .select()
-    .from(authChallenges)
+    .delete(authChallenges)
     .where(
       and(
         eq(authChallenges.id, String(body.challengeId)),
@@ -26,10 +36,10 @@ export async function POST(req: Request) {
         gt(authChallenges.expiresAt, new Date())
       )
     )
-    .limit(1);
+    .returning();
 
   if (!challengeRow) {
-    return NextResponse.json({ error: "Authentication challenge expired" }, { status: 400 });
+    return NextResponse.json({ error: "Authentication challenge expired or used" }, { status: 400 });
   }
 
   const credentialId = String(body.response.id ?? "");
@@ -41,6 +51,10 @@ export async function POST(req: Request) {
 
   if (!credRow) {
     return NextResponse.json({ error: "Unknown passkey credential" }, { status: 401 });
+  }
+
+  if (challengeRow.userId && challengeRow.userId !== credRow.userId) {
+    return NextResponse.json({ error: "Challenge does not belong to credential user" }, { status: 401 });
   }
 
   const [user] = await db
@@ -61,6 +75,7 @@ export async function POST(req: Request) {
     expectedChallenge: challengeRow.challenge,
     expectedOrigin,
     expectedRPID: rpID,
+    requireUserVerification: true,
     credential: {
       id: credRow.id,
       publicKey: Buffer.from(credRow.publicKey, "base64url"),
@@ -81,9 +96,6 @@ export async function POST(req: Request) {
     })
     .where(eq(webauthnCredentials.id, credRow.id));
 
-  await db.delete(authChallenges).where(eq(authChallenges.id, challengeRow.id));
-
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
   const { rawToken, sessionId, expiresAt } = await createSession({
     userId: user.id,
     mfaVerified: true,
@@ -110,6 +122,7 @@ export async function POST(req: Request) {
       orgRole: user.orgRole,
       timezone: user.timezone,
       totpEnabled: user.totpEnabled,
+      mustChangePassword: user.mustChangePassword,
       mfaVerified: true,
     },
   });
