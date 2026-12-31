@@ -57,7 +57,7 @@ export async function POST(
   const bucket = process.env.S3_BUCKET_EVIDENCE ?? "ir-evidence";
   const objectKey = `incidents/${parent.incidentId}/derived/${parent.id}/${crypto.randomUUID()}`;
 
-  await putLockedEvidenceObject({
+  const putRes = await putLockedEvidenceObject({
     bucket,
     key: objectKey,
     body: buf,
@@ -73,6 +73,7 @@ export async function POST(
       kind,
       description,
       objectKey,
+      objectVersionId: putRes.versionId,
       mimeType: file.type || "application/octet-stream",
       byteSize: buf.length,
       sha256: digest,
