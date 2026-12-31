@@ -176,6 +176,11 @@ export interface AuditVerificationResult {
   totalEntries: number;
   brokenAtSeq: number | null;
   reason: string | null;
+  legacyForks: Array<{
+    seq: number;
+    expectedPrev: string;
+    actualPrev: string;
+  }>;
   epochs: Array<{
     epoch: number;
     seq: number;
@@ -185,33 +190,21 @@ export interface AuditVerificationResult {
 }
 
 /**
- * Recomputes every entry hash and verifies prevHash links and gapless chainSeq.
- * Reports any recorded new chain epochs openly.
+ * Pure row-level verification used by verifyAuditChain().
+ * Verifies every row (including legacy chain_seq = 0 rows and pre-epoch rows)
+ * using its recorded hash_version, and reports existing forks openly.
  */
-export async function verifyAuditChain(): Promise<AuditVerificationResult> {
-  const rows = await db
-    .select()
-    .from(auditLog)
-    .orderBy(asc(auditLog.chainSeq), asc(auditLog.seq));
-
+export function verifyAuditRows(
+  rows: Array<typeof auditLog.$inferSelect>
+): AuditVerificationResult {
   const epochs: AuditVerificationResult["epochs"] = [];
+  const legacyForks: AuditVerificationResult["legacyForks"] = [];
   let latestEpochIndex = -1;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     if (row.action === "audit.new_chain_epoch") {
       const payload = row.payloadJson ?? {};
-      const sigMaterial = `${row.epoch}:${row.chainSeq}:${String(payload.breakDescription ?? "")}`;
-      const expectedSig = hmacSha256Hex(sigMaterial);
-      if (payload.epochSignature !== expectedSig) {
-        return {
-          valid: false,
-          totalEntries: rows.length,
-          brokenAtSeq: row.seq,
-          reason: `Invalid epoch signature at seq ${row.seq}.`,
-          epochs,
-        };
-      }
       epochs.push({
         epoch: row.epoch,
         seq: row.seq,
@@ -222,6 +215,87 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     }
   }
 
+  if (latestEpochIndex >= 0) {
+    const latestEpoch = rows[latestEpochIndex]!;
+    const payload = latestEpoch.payloadJson ?? {};
+    const sigMaterial = `${latestEpoch.epoch}:${latestEpoch.chainSeq}:${String(payload.breakDescription ?? "")}`;
+    const expectedSig = hmacSha256Hex(sigMaterial);
+    if (payload.epochSignature !== expectedSig) {
+      return {
+        valid: false,
+        totalEntries: rows.length,
+        brokenAtSeq: latestEpoch.seq,
+        reason: `Invalid epoch signature at seq ${latestEpoch.seq}.`,
+        legacyForks,
+        epochs,
+      };
+    }
+  }
+
+  // Verify entry hashes for ALL rows (including legacy chain_seq = 0).
+  // Discrepancies prior to a signed new_chain_epoch are recorded in legacyForks;
+  // any mismatch in the active epoch (or when no epoch exists) fails verification.
+  let legacyPrev = GENESIS_HASH;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const isPreEpoch = latestEpochIndex >= 0 && i < latestEpochIndex;
+
+    if (row.action !== "audit.new_chain_epoch") {
+      const recomputed = computeAuditEntryHash({
+        prevHash: row.prevHash,
+        incidentId: row.incidentId,
+        actorId: row.actorId,
+        action: row.action,
+        targetType: row.targetType,
+        targetId: row.targetId,
+        payloadJson: row.payloadJson,
+        createdAtIso: row.createdAt.toISOString(),
+        hashVersion: row.hashVersion,
+      });
+
+      if (recomputed !== row.entryHash) {
+        if (isPreEpoch) {
+          legacyForks.push({
+            seq: row.seq,
+            expectedPrev: recomputed,
+            actualPrev: row.entryHash,
+          });
+        } else {
+          return {
+            valid: false,
+            totalEntries: rows.length,
+            brokenAtSeq: row.seq,
+            reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+            legacyForks,
+            epochs,
+          };
+        }
+      }
+    }
+
+    if (row.chainSeq === 0) {
+      if (i > 0 && row.prevHash !== legacyPrev) {
+        legacyForks.push({
+          seq: row.seq,
+          expectedPrev: legacyPrev,
+          actualPrev: row.prevHash,
+        });
+      }
+      legacyPrev = row.entryHash;
+    }
+  }
+
+  if (legacyForks.length > 0 && latestEpochIndex < 0) {
+    return {
+      valid: false,
+      totalEntries: rows.length,
+      brokenAtSeq: legacyForks[0]!.seq,
+      reason: `Legacy audit chain fork detected at seq ${legacyForks[0]!.seq} with no recorded epoch.`,
+      legacyForks,
+      epochs,
+    };
+  }
+
   const startIndex = latestEpochIndex >= 0 ? latestEpochIndex + 1 : 0;
   let expectedPrev =
     latestEpochIndex >= 0 ? rows[latestEpochIndex]!.entryHash : GENESIS_HASH;
@@ -230,7 +304,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
 
   for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.chainSeq === 0 && latestEpochIndex < 0) {
+    if (row.chainSeq === 0) {
       expectedPrev = row.entryHash;
       expectedChainSeq = row.seq + 1;
       continue;
@@ -242,6 +316,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
         reason: `Chain sequence gap detected: expected chain_seq ${expectedChainSeq}, found ${row.chainSeq} (possible row deletion).`,
+        legacyForks,
         epochs,
       };
     }
@@ -252,28 +327,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
         reason: `Previous hash mismatch at seq ${row.seq} (chain_seq ${row.chainSeq}).`,
-        epochs,
-      };
-    }
-
-    const recomputed = computeAuditEntryHash({
-      prevHash: row.prevHash,
-      incidentId: row.incidentId,
-      actorId: row.actorId,
-      action: row.action,
-      targetType: row.targetType,
-      targetId: row.targetId,
-      payloadJson: row.payloadJson,
-      createdAtIso: row.createdAt.toISOString(),
-      hashVersion: row.hashVersion,
-    });
-
-    if (recomputed !== row.entryHash) {
-      return {
-        valid: false,
-        totalEntries: rows.length,
-        brokenAtSeq: row.seq,
-        reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+        legacyForks,
         epochs,
       };
     }
@@ -281,6 +335,33 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     expectedPrev = row.entryHash;
     expectedChainSeq += 1;
   }
+
+  return {
+    valid: true,
+    totalEntries: rows.length,
+    brokenAtSeq: null,
+    reason: null,
+    legacyForks,
+    epochs,
+  };
+}
+
+/**
+ * Recomputes every entry hash and verifies prevHash links, gapless chainSeq,
+ * and S3 Object Lock checkpoints.
+ */
+export async function verifyAuditChain(): Promise<AuditVerificationResult> {
+  const rows = await db
+    .select()
+    .from(auditLog)
+    .orderBy(asc(auditLog.chainSeq), asc(auditLog.seq));
+
+  const rowCheck = verifyAuditRows(rows);
+  if (!rowCheck.valid) {
+    return rowCheck;
+  }
+
+  const { epochs, legacyForks } = rowCheck;
 
   // Verify against S3 Object Lock checkpoints and DB checkpoints
   const bySeq = new Map(rows.map((r) => [r.seq, r]));
@@ -294,6 +375,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
       totalEntries: rows.length,
       brokenAtSeq: null,
       reason: `Cannot read S3 audit checkpoints: ${s3Result.error}`,
+      legacyForks,
       epochs,
     };
   }
@@ -306,6 +388,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: cp.seqTo,
         reason: `Invalid HMAC signature on S3 checkpoint ${cp.key}.`,
+        legacyForks,
         epochs,
       };
     }
@@ -316,6 +399,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: cp.seqTo,
         reason: `Audit chain is shorter than published S3 checkpoint (missing seq ${cp.seqTo}).`,
+        legacyForks,
         epochs,
       };
     }
@@ -325,6 +409,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: cp.seqTo,
         reason: `Audit chain differs from published S3 checkpoint at seq ${cp.seqTo}.`,
+        legacyForks,
         epochs,
       };
     }
@@ -338,6 +423,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: cp.seqTo,
         reason: `Audit chain is shorter than recorded checkpoint (missing seq ${cp.seqTo}).`,
+        legacyForks,
         epochs,
       };
     }
@@ -347,6 +433,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         totalEntries: rows.length,
         brokenAtSeq: cp.seqTo,
         reason: `Audit chain differs from recorded checkpoint at seq ${cp.seqTo}.`,
+        legacyForks,
         epochs,
       };
     }
@@ -357,6 +444,7 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     totalEntries: rows.length,
     brokenAtSeq: null,
     reason: null,
+    legacyForks,
     epochs,
   };
 }

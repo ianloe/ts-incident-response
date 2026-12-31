@@ -205,12 +205,19 @@ for entry in manifest.get("files", []):
     else:
         print(f"OK: {entry['tagNumber']} ({p})")
 
-originals_dir = Path("originals")
-if originals_dir.exists():
-    for found in originals_dir.rglob("*"):
-        if found.is_file() and found.as_posix() not in expected_paths:
-            print(f"EXTRA FILE: {found} is not listed in manifest.json")
-            failures += 1
+allowed_bundle_files = expected_paths | {
+    "manifest.json",
+    "manifest.sig",
+    "custody-ledger.json",
+    "custody-ledger.sig",
+    "public-key.pem",
+    "verify-bundle.sh",
+    "verify-bundle.py",
+}
+for found in Path(".").rglob("*"):
+    if found.is_file() and found.as_posix() not in allowed_bundle_files:
+        print(f"EXTRA FILE: {found} is not listed in manifest.json")
+        failures += 1
 
 if failures:
     print(f"FAILED: {failures} integrity error(s) detected.")

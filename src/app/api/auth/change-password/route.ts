@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { sessions, users } from "@/db/schema";
+import { sessions, users, webauthnCredentials } from "@/db/schema";
 import { and, eq, isNull, ne } from "drizzle-orm";
 import { hash } from "@node-rs/argon2";
 import { getCurrentUser, verifyCsrfOrigin, verifyPassword } from "@/lib/auth";
@@ -23,6 +23,16 @@ export async function POST(req: Request) {
   });
   if (!user) {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  }
+  if (!user.mfaVerifiedAt) {
+    const [hasPasskey] = await db
+      .select({ id: webauthnCredentials.id })
+      .from(webauthnCredentials)
+      .where(eq(webauthnCredentials.userId, user.id))
+      .limit(1);
+    if (user.totpEnabled || hasPasskey) {
+      return NextResponse.json({ error: "MFA verification required" }, { status: 401 });
+    }
   }
 
   const body = await req.json().catch(() => null);

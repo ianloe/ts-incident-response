@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { getCurrentUser, verifyCsrfOrigin } from "@/lib/auth";
 import { decryptSecret, sha256Hex } from "@/lib/crypto";
 import { appendAuditLog } from "@/lib/audit";
-import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
+import { checkIpRateLimitDb, checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 import { verifySync } from "otplib";
 
 const verifySchema = z.object({
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
 
   const ip = extractClientIp(req);
   const [ipRl, acctRl] = await Promise.all([
-    checkRateLimitDb(`totp:ip:${ip}`, 15, 60_000),
+    checkIpRateLimitDb("totp", ip, 15, 60_000),
     checkRateLimitDb(`totp:acct:${user.id}`, 5, 60_000),
   ]);
   if (!ipRl.allowed || !acctRl.allowed) {
@@ -74,7 +74,7 @@ export async function POST(req: Request) {
   }
 
   const secret = decryptSecret(targetEncrypted);
-  const result = verifySync({ token: code, secret });
+  const result = verifySync({ token: code, secret, epochTolerance: 30 });
   if (!result.valid) {
     return NextResponse.json({ error: "Verification code did not match" }, { status: 400 });
   }

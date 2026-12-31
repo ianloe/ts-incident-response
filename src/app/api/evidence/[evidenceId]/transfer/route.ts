@@ -15,7 +15,7 @@ import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { getCurrentUser, verifyCsrfOrigin, verifyPassword } from "@/lib/auth";
 import { requireIncidentCapability, roleHasCapability } from "@/lib/rbac";
 import { appendAuditLog } from "@/lib/audit";
-import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
+import { checkIpRateLimitDb, checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 
 const transferSchema = z.discriminatedUnion("stage", [
   z.object({
@@ -326,7 +326,7 @@ export async function POST(
   // Stage: accept — require password OR passkey assertion in THIS request (recent login does not count)
   const ip = extractClientIp(req);
   const [ipRl, acctRl] = await Promise.all([
-    checkRateLimitDb(`reauth:ip:${ip}`, 15, 60_000),
+    checkIpRateLimitDb("reauth", ip, 15, 60_000),
     checkRateLimitDb(`reauth:acct:${user.id}`, 5, 60_000),
   ]);
   if (!ipRl.allowed || !acctRl.allowed) {

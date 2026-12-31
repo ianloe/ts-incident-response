@@ -12,6 +12,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
   const [mfaRequired, setMfaRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,7 +29,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         body: JSON.stringify({
           email,
           password,
-          totpCode: mfaRequired ? totpCode : undefined,
+          totpCode: mfaRequired && !useRecovery ? totpCode : undefined,
+          recoveryCode: mfaRequired && useRecovery ? recoveryCode : undefined,
         }),
       });
       const data = await res.json();
@@ -128,21 +131,45 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </div>
 
           {mfaRequired && (
-            <div>
-              <label htmlFor="totp" className="mb-1 block text-sm font-medium text-amber-300">
-                Authenticator code (TOTP)
-              </label>
-              <input
-                id="totp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                required
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                className="w-full rounded-lg border border-amber-500/60 bg-slate-950 px-3 py-2 text-sm tracking-widest text-slate-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30"
-                placeholder="123456"
-              />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="mfa-input" className="block text-sm font-medium text-amber-300">
+                  {useRecovery ? "One-time recovery code" : "Authenticator code (TOTP)"}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseRecovery((v) => !v);
+                    setError(null);
+                  }}
+                  className="text-xs text-slate-400 underline hover:text-slate-200"
+                >
+                  {useRecovery ? "Use authenticator code" : "Use a recovery code"}
+                </button>
+              </div>
+              {useRecovery ? (
+                <input
+                  id="mfa-input"
+                  type="text"
+                  required
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  className="w-full rounded-lg border border-amber-500/60 bg-slate-950 px-3 py-2 font-mono text-sm tracking-widest text-slate-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30"
+                  placeholder="10-character recovery code"
+                />
+              ) : (
+                <input
+                  id="mfa-input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  className="w-full rounded-lg border border-amber-500/60 bg-slate-950 px-3 py-2 text-sm tracking-widest text-slate-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30"
+                  placeholder="123456"
+                />
+              )}
             </div>
           )}
 

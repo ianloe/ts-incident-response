@@ -6,6 +6,7 @@ import {
   evidenceDerivedObjects,
   evidenceDisposalRequests,
   evidenceItems,
+  evidenceScanResults,
   users,
 } from "@/db/schema";
 import { desc, eq, inArray } from "drizzle-orm";
@@ -18,7 +19,45 @@ import { scanBufferWithClamAv } from "@/lib/malware-scan";
 import crypto from "node:crypto";
 
 const CLOCK_DRIFT_THRESHOLD_MS = 5000;
-const MAX_UPLOAD_BYTES = Number(process.env.MAX_EVIDENCE_UPLOAD_BYTES ?? 100 * 1024 * 1024);
+
+function getMaxUploadBytes(): number {
+  return Number(process.env.MAX_EVIDENCE_UPLOAD_BYTES ?? 100 * 1024 * 1024);
+}
+
+async function readBoundedRequest(
+  req: Request,
+  maxBytes: number
+): Promise<{ req: Request } | { tooLarge: true }> {
+  if (!req.body) return { req };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return {
+    req: new Request(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: combined,
+    }),
+  };
+}
 
 async function readStreamWithLimit(
   file: File,
@@ -120,8 +159,25 @@ export async function GET(
           .orderBy(desc(custodyTransferRequests.createdAt))
       : [];
 
+  const latestScanByEvidence = new Map<string, string>();
+  if (itemIds.length > 0) {
+    const scanRows = await db
+      .select()
+      .from(evidenceScanResults)
+      .where(inArray(evidenceScanResults.evidenceId, itemIds))
+      .orderBy(desc(evidenceScanResults.scannedAt));
+    for (const s of scanRows) {
+      if (!latestScanByEvidence.has(s.evidenceId)) {
+        latestScanByEvidence.set(s.evidenceId, s.scanStatus);
+      }
+    }
+  }
+
   return NextResponse.json({
-    items,
+    items: items.map((i) => ({
+      ...i,
+      scanStatus: latestScanByEvidence.get(i.id) ?? i.scanStatus,
+    })),
     derived,
     custody,
     disposals,
@@ -153,16 +209,26 @@ export async function POST(
     );
   }
 
+  const maxUploadBytes = getMaxUploadBytes();
   const contentLengthHeader = req.headers.get("content-length");
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader);
-    if (!Number.isFinite(contentLength) || contentLength > MAX_UPLOAD_BYTES) {
+    if (!Number.isFinite(contentLength) || contentLength > maxUploadBytes) {
       return NextResponse.json(
-        { error: `Upload exceeds maximum allowed size (${MAX_UPLOAD_BYTES} bytes).` },
+        { error: `Upload exceeds maximum allowed size (${maxUploadBytes} bytes).` },
         { status: 413 }
       );
     }
   }
+
+  const bounded = await readBoundedRequest(req, maxUploadBytes);
+  if ("tooLarge" in bounded) {
+    return NextResponse.json(
+      { error: `Upload exceeds maximum allowed size (${maxUploadBytes} bytes).` },
+      { status: 413 }
+    );
+  }
+  req = bounded.req;
 
   const contentType = req.headers.get("content-type") ?? "";
   const serverNow = new Date();
@@ -217,10 +283,10 @@ export async function POST(
     if (file instanceof File) {
       originalFilename = file.name;
       mimeType = file.type || "application/octet-stream";
-      const streamed = await readStreamWithLimit(file, MAX_UPLOAD_BYTES);
+      const streamed = await readStreamWithLimit(file, maxUploadBytes);
       if ("tooLarge" in streamed) {
         return NextResponse.json(
-          { error: `Upload exceeds maximum allowed size (${MAX_UPLOAD_BYTES} bytes).` },
+          { error: `Upload exceeds maximum allowed size (${maxUploadBytes} bytes).` },
           { status: 413 }
         );
       }

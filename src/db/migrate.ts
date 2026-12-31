@@ -23,8 +23,8 @@ async function runMigrations() {
         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ir_app;
         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ir_app;
 
-        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, reports FROM ir_app;
-        GRANT SELECT, INSERT ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, reports TO ir_app;
+        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, evidence_scan_results, reports FROM ir_app;
+        GRANT SELECT, INSERT ON TABLE audit_log, audit_checkpoints, custody_events, evidence_derived_objects, evidence_scan_results, reports TO ir_app;
 
         REVOKE DELETE, TRUNCATE ON TABLE incidents FROM ir_app;
 

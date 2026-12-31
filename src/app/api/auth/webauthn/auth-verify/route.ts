@@ -5,7 +5,7 @@ import { authChallenges, users, webauthnCredentials } from "@/db/schema";
 import { and, eq, gt } from "drizzle-orm";
 import { createSession, setSessionCookie, verifyCsrfOrigin } from "@/lib/auth";
 import { appendAuditLog } from "@/lib/audit";
-import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
+import { checkIpRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
   if (!(await verifyCsrfOrigin())) {
@@ -13,7 +13,7 @@ export async function POST(req: Request) {
   }
 
   const ip = extractClientIp(req);
-  const ipRl = await checkRateLimitDb(`webauthn_auth_ver:ip:${ip}`, 15, 60_000);
+  const ipRl = await checkIpRateLimitDb("webauthn_auth_ver", ip, 15, 60_000);
   if (!ipRl.allowed) {
     return NextResponse.json(
       { error: "Too many passkey authentication attempts." },

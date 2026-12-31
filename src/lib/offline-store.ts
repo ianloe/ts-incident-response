@@ -320,13 +320,53 @@ export async function flushOfflineQueue(): Promise<{
   return { synced, conflicts };
 }
 
+const OWNER_STORAGE = "ir_cmd_offline_owner";
+
+/**
+ * Binds the local offline store to the signed-in user.
+ * If a different user signs in, wipes the previous user's offline store first.
+ */
+export async function bindOfflineStoreToUser(userId: string): Promise<void> {
+  if (typeof window === "undefined") return;
+  const previousOwner = window.localStorage.getItem(OWNER_STORAGE);
+  if (previousOwner && previousOwner !== userId) {
+    await wipeOfflineStore();
+  }
+  window.localStorage.setItem(OWNER_STORAGE, userId);
+}
+
+/**
+ * Clears API/read caches on normal session expiry while preserving the encrypted
+ * offline capture queue and its CryptoKey until synced or explicitly discarded.
+ */
+export async function wipeOfflineCachesOnly(): Promise<void> {
+  if (typeof indexedDB !== "undefined") {
+    try {
+      const db = await openDb();
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_CACHE, "readwrite");
+        tx.objectStore(STORE_CACHE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // Ignore if DB does not exist yet
+    }
+  }
+  if (typeof caches !== "undefined") {
+    const names = await caches.keys();
+    await Promise.all(names.map((n) => caches.delete(n)));
+  }
+}
+
 /**
  * Clears all local encrypted offline caches and service worker storage
- * when a session is revoked remotely or on confirmed sign-out.
+ * when a session is revoked remotely, a different user signs in, or on confirmed sign-out.
  */
 export async function wipeOfflineStore(): Promise<void> {
   if (typeof window !== "undefined") {
     window.localStorage.removeItem(LEGACY_KEY_STORAGE);
+    window.localStorage.removeItem(OWNER_STORAGE);
   }
   if (typeof indexedDB !== "undefined") {
     await new Promise<void>((resolve) => {

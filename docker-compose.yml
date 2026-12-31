@@ -44,6 +44,8 @@ services:
     image: clamav/clamav:1.4
     container_name: ir-command-clamav
     restart: unless-stopped
+    environment:
+      CLAMD_CONF_StreamMaxLength: "104857600"
     ports:
       - "127.0.0.1:3310:3310"
     volumes:
@@ -86,6 +88,7 @@ services:
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-IR Command}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-http://localhost:3000}
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-0}
       DATABASE_URL: "postgres://ir_app:${IR_APP_DB_PASSWORD:?IR_APP_DB_PASSWORD is required}@postgres:5432/ir_command"
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
       AUDIT_SIGNING_SECRET: ${AUDIT_SIGNING_SECRET:?AUDIT_SIGNING_SECRET is required}
@@ -98,6 +101,7 @@ services:
       S3_BUCKET_AUDIT: ${S3_BUCKET_AUDIT:-ir-audit-checkpoints}
       CLAMD_HOST: "clamav"
       CLAMD_PORT: "3310"
+      MAX_EVIDENCE_UPLOAD_BYTES: "104857600"
     depends_on:
       postgres:
         condition: service_healthy

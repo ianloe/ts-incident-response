@@ -2,11 +2,11 @@ import { NextResponse } from "next/server";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { db } from "@/db";
 import { authChallenges } from "@/db/schema";
-import { checkRateLimitDb, extractClientIp } from "@/lib/rate-limit";
+import { checkIpRateLimitDb, extractClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
   const ip = extractClientIp(req);
-  const ipLimit = await checkRateLimitDb(`webauthn_opts:ip:${ip}`, 20, 60_000);
+  const ipLimit = await checkIpRateLimitDb("webauthn_opts", ip, 20, 60_000);
   if (!ipLimit.allowed) {
     return NextResponse.json(
       { error: "Too many authentication requests. Please wait." },

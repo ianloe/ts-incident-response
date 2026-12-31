@@ -247,3 +247,54 @@ export async function PATCH(req: Request) {
 
   return NextResponse.json({ route });
 }
+
+export async function DELETE(req: Request) {
+  if (!(await verifyCsrfOrigin())) {
+    return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
+  }
+
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  }
+  if (user.orgRole !== "administrator") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const body = await req.json().catch(() => null);
+  const url = new URL(req.url);
+  const candidateId = body?.providerId ?? url.searchParams.get("providerId");
+  const parsed = z.object({ providerId: z.string().uuid() }).safeParse({ providerId: candidateId });
+  if (!parsed.success) {
+    return NextResponse.json({ error: "providerId required" }, { status: 400 });
+  }
+
+  const { providerId } = parsed.data;
+  await db
+    .update(llmFeatureRoutes)
+    .set({ providerId: null, updatedAt: new Date() })
+    .where(eq(llmFeatureRoutes.providerId, providerId));
+
+  const [deleted] = await db
+    .delete(llmProviders)
+    .where(eq(llmProviders.id, providerId))
+    .returning({
+      id: llmProviders.id,
+      name: llmProviders.name,
+      preset: llmProviders.preset,
+    });
+
+  if (!deleted) {
+    return NextResponse.json({ error: "Provider not found" }, { status: 404 });
+  }
+
+  await appendAuditLog({
+    actorId: user.id,
+    action: "admin.llm_provider_deleted",
+    targetType: "llm_provider",
+    targetId: deleted.id,
+    payload: { name: deleted.name, preset: deleted.preset },
+  });
+
+  return NextResponse.json({ ok: true, deletedId: deleted.id });
+}

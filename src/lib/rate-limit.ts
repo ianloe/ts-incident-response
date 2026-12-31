@@ -23,6 +23,22 @@ export function extractClientIp(req: Request): string {
 }
 
 /**
+ * Enforces per-IP rate limiting only when a real client IP is known
+ * (i.e. not the shared "direct" fallback when TRUSTED_PROXY_COUNT is unset).
+ */
+export async function checkIpRateLimitDb(
+  prefix: string,
+  ip: string,
+  maxAttempts: number,
+  windowMs: number
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  if (!ip || ip === "direct") {
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  return await checkRateLimitDb(`${prefix}:ip:${ip}`, maxAttempts, windowMs);
+}
+
+/**
  * PostgreSQL-backed rate limiter with exponential lockout delay.
  */
 export async function checkRateLimitDb(

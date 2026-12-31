@@ -35,14 +35,29 @@ export function redactSensitiveText(input: string, options?: RedactOptions): str
     "[REDACTED_PRIVATE_KEY]"
   );
 
-  // Key=value / key: value passwords & secrets
+  // Database & service URLs with embedded credentials (e.g. postgres://user:pass@host)
   out = out.replace(
-    /\b(password|passwd|pwd|secret|api[_-]?key|api[_-]?secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|db[_-]?pass)\s*([=:])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi,
-    (_m, key: string, sep: string) => `${key}${sep}[REDACTED_SECRET]`
+    /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s]+)(@)/gi,
+    "$1[REDACTED_SECRET]$3"
   );
 
-  // Bearer tokens & JWTs
-  out = out.replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED_TOKEN]");
+  // JSON key/value passwords & secrets (e.g. {"password":"...","api_key":"..."})
+  out = out.replace(
+    /"(password|passwd|pwd|secret|api[_-]?key|api[_-]?secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|db[_-]?pass)"\s*:\s*"[^"\n]*"/gi,
+    (_m, key: string) => `"${key}":"[REDACTED_SECRET]"`
+  );
+
+  // Key=value / key: value / prose ("Password is ...") passwords & secrets
+  out = out.replace(
+    /\b(password|passwd|pwd|secret|api[_-]?key|api[_-]?secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|db[_-]?pass|passphrase)(?:\s*([=:])\s*|\s+is\s+)(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi,
+    (_m, key: string, sep?: string) => `${key}${sep ?? " is "}[REDACTED_SECRET]`
+  );
+
+  // Authorization Bearer / Basic / Digest / Token headers & JWTs
+  out = out.replace(
+    /\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/]+=*/gi,
+    "$1 [REDACTED_TOKEN]"
+  );
   out = out.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]");
 
   // Common cloud / API keys & tokens (OpenAI, Anthropic, Google, GitHub, AWS, Slack)
