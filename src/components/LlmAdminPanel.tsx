@@ -92,21 +92,37 @@ export function LlmAdminPanel() {
     await load();
   }
 
+  const [testingId, setTestingId] = useState<string | null>(null);
+
   async function handleTest(providerId: string) {
     setErr(null);
     setMsg(null);
-    const res = await fetch("/api/admin/llm/test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ providerId }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error ?? "Connection test failed.");
-      return;
+    setTestingId(providerId);
+    try {
+      const res = await fetch("/api/admin/llm/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId }),
+      });
+      const text = await res.text();
+      let d: { error?: string; models?: string[]; modelCount?: number } = {};
+      try {
+        d = JSON.parse(text);
+      } catch {
+        setErr(`Connection test failed (HTTP ${res.status}).`);
+        return;
+      }
+      if (!res.ok) {
+        setErr(d.error ?? "Connection test failed.");
+        return;
+      }
+      setFetchedModels(d.models ?? []);
+      setMsg(`Connection succeeded: ${d.modelCount ?? 0} models discovered. Select one in the Default model field above.`);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Connection test failed.");
+    } finally {
+      setTestingId(null);
     }
-    setFetchedModels(d.models ?? []);
-    setMsg(`Connection succeeded: ${d.modelCount} models discovered.`);
   }
 
   return (
@@ -246,11 +262,12 @@ export function LlmAdminPanel() {
               </div>
               <button
                 type="button"
+                disabled={testingId === p.id}
                 onClick={() => handleTest(p.id)}
-                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
               >
                 <PlugZap className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                <span>Test &amp; fetch models</span>
+                <span>{testingId === p.id ? "Testing..." : "Test & fetch models"}</span>
               </button>
             </div>
           ))}
