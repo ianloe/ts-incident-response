@@ -189,8 +189,17 @@ export async function pinnedFetch(
         method: options.method,
         headers: options.headers,
         timeout: options.timeoutMs ?? 15_000,
-        lookup: (_hostname, _opts, cb) => {
-          cb(null, resolvedAddress, family);
+        lookup: (_hostname, opts, cb) => {
+          if (typeof opts === "object" && opts && "all" in opts && opts.all) {
+            (
+              cb as unknown as (
+                err: NodeJS.ErrnoException | null,
+                addresses: Array<{ address: string; family: number }>
+              ) => void
+            )(null, [{ address: resolvedAddress, family }]);
+          } else {
+            cb(null, resolvedAddress, family);
+          }
         },
       },
       (res) => {
