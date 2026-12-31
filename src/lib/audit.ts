@@ -1,10 +1,11 @@
 import { db } from "@/db";
 import { auditCheckpoints, auditLog } from "@/db/schema";
-import { asc, desc } from "drizzle-orm";
+import { asc, desc, sql } from "drizzle-orm";
 import { hmacSha256Hex, sha256Hex } from "./crypto";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 export const GENESIS_HASH = "0".repeat(64);
+const AUDIT_LOCK_KEY = 9042001;
 
 export interface AuditEntryInput {
   incidentId?: string | null;
@@ -17,17 +18,25 @@ export interface AuditEntryInput {
 
 /**
  * Canonicalises JSON keys deterministically so entry hashes are reproducible.
+ * Treats undefined identically to JSON.stringify / PostgreSQL jsonb:
+ * - Object properties with undefined values are omitted.
+ * - Array elements that are undefined become null.
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
+  if (value === null || value === undefined) {
+    return "null";
+  }
+  if (typeof value !== "object") {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+    return `[${value
+      .map((item) => (item === undefined ? "null" : canonicalJson(item)))
+      .join(",")}]`;
   }
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b)
-  );
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
   return `{${entries
     .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
     .join(",")}}`;
@@ -57,19 +66,32 @@ export function computeAuditEntryHash(params: {
 }
 
 /**
- * Appends a hash-chained row to audit_log inside a serialised transaction.
+ * Appends a hash-chained row to audit_log inside a transaction serialised
+ * by pg_advisory_xact_lock and a gapless chain_seq counter.
  */
 export async function appendAuditLog(entry: AuditEntryInput) {
   return await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${AUDIT_LOCK_KEY})`);
+
     const [latest] = await tx
-      .select({ seq: auditLog.seq, entryHash: auditLog.entryHash })
+      .select({
+        seq: auditLog.seq,
+        chainSeq: auditLog.chainSeq,
+        epoch: auditLog.epoch,
+        entryHash: auditLog.entryHash,
+      })
       .from(auditLog)
-      .orderBy(desc(auditLog.seq))
+      .orderBy(desc(auditLog.chainSeq), desc(auditLog.seq))
       .limit(1);
 
     const prevHash = latest?.entryHash ?? GENESIS_HASH;
+    const nextChainSeq = (latest?.chainSeq && latest.chainSeq > 0 ? latest.chainSeq : latest?.seq ?? 0) + 1;
+    const epoch = latest?.epoch ?? 1;
     const now = new Date();
-    const payloadJson = entry.payload ?? {};
+    const payloadJson = entry.payload
+      ? (JSON.parse(canonicalJson(entry.payload)) as Record<string, unknown>)
+      : {};
+
     const entryHash = computeAuditEntryHash({
       prevHash,
       incidentId: entry.incidentId ?? null,
@@ -84,6 +106,8 @@ export async function appendAuditLog(entry: AuditEntryInput) {
     const [inserted] = await tx
       .insert(auditLog)
       .values({
+        chainSeq: nextChainSeq,
+        epoch,
         incidentId: entry.incidentId ?? null,
         actorId: entry.actorId ?? null,
         action: entry.action,
@@ -105,24 +129,73 @@ export interface AuditVerificationResult {
   totalEntries: number;
   brokenAtSeq: number | null;
   reason: string | null;
+  epochs: Array<{
+    epoch: number;
+    seq: number;
+    reason: string;
+    recordedAt: string;
+  }>;
 }
 
 /**
- * Recomputes every entry hash and verifies prevHash links from genesis.
+ * Recomputes every entry hash and verifies prevHash links and gapless chainSeq.
+ * Reports any recorded new chain epochs openly.
  */
 export async function verifyAuditChain(): Promise<AuditVerificationResult> {
-  const rows = await db.select().from(auditLog).orderBy(asc(auditLog.seq));
+  const rows = await db
+    .select()
+    .from(auditLog)
+    .orderBy(asc(auditLog.chainSeq), asc(auditLog.seq));
 
-  let expectedPrev = GENESIS_HASH;
-  let expectedSeq = 1;
+  const epochs: AuditVerificationResult["epochs"] = [];
+  let latestEpochIndex = -1;
 
-  for (const row of rows) {
-    if (row.seq !== expectedSeq) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.action === "audit.new_chain_epoch") {
+      const payload = row.payloadJson ?? {};
+      const sigMaterial = `${row.epoch}:${row.chainSeq}:${String(payload.breakDescription ?? "")}`;
+      const expectedSig = hmacSha256Hex(sigMaterial);
+      if (payload.epochSignature !== expectedSig) {
+        return {
+          valid: false,
+          totalEntries: rows.length,
+          brokenAtSeq: row.seq,
+          reason: `Invalid epoch signature at seq ${row.seq}.`,
+          epochs,
+        };
+      }
+      epochs.push({
+        epoch: row.epoch,
+        seq: row.seq,
+        reason: String(payload.breakDescription ?? "New chain epoch"),
+        recordedAt: row.createdAt.toISOString(),
+      });
+      latestEpochIndex = i;
+    }
+  }
+
+  const startIndex = latestEpochIndex >= 0 ? latestEpochIndex + 1 : 0;
+  let expectedPrev =
+    latestEpochIndex >= 0 ? rows[latestEpochIndex]!.entryHash : GENESIS_HASH;
+  let expectedChainSeq =
+    latestEpochIndex >= 0 ? rows[latestEpochIndex]!.chainSeq + 1 : 1;
+
+  for (let i = startIndex; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.chainSeq === 0 && latestEpochIndex < 0) {
+      expectedPrev = row.entryHash;
+      expectedChainSeq = row.seq + 1;
+      continue;
+    }
+
+    if (row.chainSeq !== expectedChainSeq) {
       return {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Sequence gap detected: expected ${expectedSeq}, found ${row.seq} (possible row deletion).`,
+        reason: `Chain sequence gap detected: expected chain_seq ${expectedChainSeq}, found ${row.chainSeq} (possible row deletion).`,
+        epochs,
       };
     }
 
@@ -131,7 +204,8 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Previous hash mismatch at sequence ${row.seq}.`,
+        reason: `Previous hash mismatch at seq ${row.seq} (chain_seq ${row.chainSeq}).`,
+        epochs,
       };
     }
 
@@ -151,12 +225,13 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
         valid: false,
         totalEntries: rows.length,
         brokenAtSeq: row.seq,
-        reason: `Entry hash mismatch at sequence ${row.seq} (row payload or metadata altered).`,
+        reason: `Entry hash mismatch at seq ${row.seq} (row payload or metadata altered).`,
+        epochs,
       };
     }
 
     expectedPrev = row.entryHash;
-    expectedSeq += 1;
+    expectedChainSeq += 1;
   }
 
   return {
@@ -164,12 +239,12 @@ export async function verifyAuditChain(): Promise<AuditVerificationResult> {
     totalEntries: rows.length,
     brokenAtSeq: null,
     reason: null,
+    epochs,
   };
 }
 
 /**
  * Publishes a signed checkpoint of the current audit chain head.
- * Uploads to RustFS Object Lock bucket when configured; always records locally.
  */
 export async function publishAuditCheckpoint() {
   const rows = await db
@@ -192,7 +267,7 @@ export async function publishAuditCheckpoint() {
     try {
       const s3 = new S3Client({
         endpoint: process.env.S3_ENDPOINT,
-        region: process.env.S3_REGION ?? "ap-southeast-1",
+        region: process.env.S3_REGION ?? "us-east-1",
         credentials: {
           accessKeyId: process.env.S3_ACCESS_KEY,
           secretAccessKey: process.env.S3_SECRET_KEY,

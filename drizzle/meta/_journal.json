@@ -64,6 +64,13 @@
       "when": 1798680810494,
       "tag": "0008_safe_lake",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798681003137,
+      "tag": "0009_amused_frightful_four",
+      "breakpoints": true
     }
   ]
 }

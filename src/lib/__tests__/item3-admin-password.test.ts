@@ -41,12 +41,6 @@ describe("Item 3: Admin Password, Account Lifecycle & Seed Hardening", () => {
 
   afterAll(async () => {
     clearActingUser();
-    const adminPool = new Pool({ connectionString: process.env.DATABASE_ADMIN_URL });
-    await adminPool.query("DELETE FROM audit_log WHERE actor_id = ANY($1::uuid[])", [
-      [adminId, targetId],
-    ]);
-    await adminPool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [[adminId, targetId]]);
-    await adminPool.end();
   });
 
   it("fails seed when SEED_ADMIN_PASSWORD is missing or shorter than 14 characters", async () => {

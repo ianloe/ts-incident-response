@@ -12,6 +12,7 @@ import {
   index,
   pgEnum,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // --- Enums ---
 
@@ -250,6 +251,8 @@ export const auditLog = pgTable(
   "audit_log",
   {
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
+    chainSeq: bigint("chain_seq", { mode: "number" }).notNull().default(0),
+    epoch: integer("epoch").notNull().default(1),
     id: uuid("id").defaultRandom().notNull(),
     incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "restrict" }),
     actorId: uuid("actor_id").references(() => users.id, { onDelete: "restrict" }),
@@ -263,6 +266,9 @@ export const auditLog = pgTable(
   },
   (table) => [
     uniqueIndex("audit_log_entry_hash_idx").on(table.entryHash),
+    uniqueIndex("audit_log_prev_hash_idx")
+      .on(table.prevHash)
+      .where(sql`${table.chainSeq} > 0`),
     index("audit_log_incident_idx").on(table.incidentId),
   ]
 );

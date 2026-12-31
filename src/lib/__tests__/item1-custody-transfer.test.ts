@@ -97,13 +97,6 @@ describe("Item 1: Custody Transfer Security", () => {
     clearActingUser();
     const adminPool = new Pool({ connectionString: process.env.DATABASE_ADMIN_URL });
     await adminPool.query("DELETE FROM custody_transfer_requests WHERE evidence_id = $1", [evidenceId]);
-    await adminPool.query("DELETE FROM custody_events WHERE evidence_id = $1", [evidenceId]);
-    await adminPool.query("DELETE FROM audit_log WHERE incident_id = $1", [incidentId]);
-    await adminPool.query("DELETE FROM evidence_items WHERE id = $1", [evidenceId]);
-    await adminPool.query("DELETE FROM incidents WHERE id = $1", [incidentId]);
-    await adminPool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [
-      [custodianId, responderId, externalId],
-    ]);
     await adminPool.end();
   });
 

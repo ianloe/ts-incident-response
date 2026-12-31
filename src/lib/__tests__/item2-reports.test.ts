@@ -60,14 +60,6 @@ describe("Item 2: Report Generation, Object Lock & Separation of Duties", () => 
 
   afterAll(async () => {
     clearActingUser();
-    const adminPool = new Pool({ connectionString: process.env.DATABASE_ADMIN_URL });
-    await adminPool.query("DELETE FROM reports WHERE incident_id = $1", [incidentId]);
-    await adminPool.query("DELETE FROM audit_log WHERE incident_id = $1", [incidentId]);
-    await adminPool.query("DELETE FROM incidents WHERE id = $1", [incidentId]);
-    await adminPool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [
-      [commanderId, legalId, execId, externalId],
-    ]);
-    await adminPool.end();
   });
 
   it("GET with status=approved does not create or approve any report", async () => {
