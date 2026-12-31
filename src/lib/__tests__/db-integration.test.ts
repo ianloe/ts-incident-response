@@ -96,7 +96,14 @@ describe.skipIf(!hasDb)("Phase 1 PostgreSQL Integration: Audit Chain & Restricte
       const unassignedAccess = await getIncidentAccess(otherUser!.id, restrictedInc!.id);
       expect(unassignedAccess).toBeNull();
     } finally {
-      await db.delete(incidents).where(eq(incidents.id, restrictedInc!.id));
+      const { Pool } = await import("pg");
+      const adminPool = new Pool({ connectionString: process.env.DATABASE_ADMIN_URL });
+      try {
+        await adminPool.query("DELETE FROM incident_memberships WHERE incident_id = $1", [restrictedInc!.id]);
+        await adminPool.query("DELETE FROM incidents WHERE id = $1", [restrictedInc!.id]);
+      } finally {
+        await adminPool.end();
+      }
       await db.delete(users).where(eq(users.id, otherUser!.id));
     }
   });
